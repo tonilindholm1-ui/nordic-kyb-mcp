@@ -1,0 +1,266 @@
+{
+  "name": "Peppol Recipient + Norwegian Supplier Registry Onboarding (3-Branch Approval)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Who is this for\nAccounts Payable and ERP onboarding teams verifying Norwegian suppliers (`0192:<orgNr>`) before invoicing.\n\n## How it works\n1. Calls `nordic-verify~global-peppol-einvoice-mcp` (`$0.02 + $0.00005` Apify Actor start) to verify live Peppol SML/SMP registration.\n2. **Branch 1 (Auto within cap):** If `recommendedNextStep === 'PROCEED'`, `autoApproveRegistryCheck === true`, and `remainingUsd >= 0.08005`, automatically runs `nordic-verify~nordic-kyb-mcp` (`verify_company`, `$0.08 + $0.00005`) and validates the Brreg response.\n3. **Branch 2 (Human approval):** Otherwise formats a 3-sentence approval prompt (`humanApprovalSummary`) with exact cost (`$0.08`) and missing official Brreg evidence before any second call.\n4. **READY / MANUAL_REVIEW / RETRY_LATER / ERROR:** Explicit handling for Peppol-only readiness, missing invoice profiles or unregistered recipients, transient SML/SMP outages, and HTTP/Actor errors.\n\n## Setup\nAttach an **HTTP Header Auth** credential (`Authorization: Bearer YOUR_APIFY_TOKEN`) to both Apify HTTP nodes. Try a free check at https://peppol.heimostudio.com/",
+        "height": 440,
+        "width": 440,
+        "color": 3
+      },
+      "id": "sticky-3branch-overview",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-240, 120]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-3branch",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { supplierRowId: 'SUP-NO-001', participantId: '0192:923609016', requiredProfile: 'BIS_BILLING_3_0', maxTotalUsd: 0.12, autoApproveRegistryCheck: false, wantRegistryCheck: true } }];"
+      },
+      "id": "input-3branch",
+      "name": "Supplier Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~global-peppol-einvoice-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"lookup_participant\",\n  \"participantId\": {{ JSON.stringify($json.participantId) }},\n  \"requiredProfile\": {{ JSON.stringify($json.requiredProfile) }},\n  \"network\": \"production\"\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "peppol-step1",
+      "name": "Lookup Peppol SML/SMP (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Supplier Input').first().json;\nconst res = $input.first().json ?? {};\nconst remainingUsd = Number((Number(src.maxTotalUsd ?? 0.12) - 0.02005).toFixed(5));\nconst isHttpOrActorError = Boolean(res.error) || res.ok === false || !res.lookupStatus;\nconst isOutage = !isHttpOrActorError && (res.available === false || res.recommendedNextStep === 'RETRY_LATER');\nconst isUnverifiedOrUnsupported = !isHttpOrActorError && !isOutage && (\n  res.recommendedNextStep !== 'PROCEED' || res.registered !== true || res.profileSupported !== true\n);\nconst isNo = !isHttpOrActorError && !isOutage && !isUnverifiedOrUnsupported &&\n  String(res.icd || '') === '0192' && /^\\d{9}$/.test(String(res.identifier || ''));\n\nlet branch;\nif (isHttpOrActorError) {\n  branch = 'ERROR';\n} else if (isOutage) {\n  branch = 'RETRY_LATER';\n} else if (isUnverifiedOrUnsupported) {\n  branch = 'MANUAL_REVIEW';\n} else if (isNo && src.wantRegistryCheck) {\n  branch = (src.autoApproveRegistryCheck && remainingUsd >= 0.08005)\n    ? 'AUTO_VERIFY_REGISTRY'\n    : 'HUMAN_APPROVAL_REQUIRED';\n} else {\n  branch = 'READY_WITH_PEPPOL_ONLY';\n}\n\nreturn [{ json: {\n  supplierRowId: src.supplierRowId,\n  participantId: src.participantId,\n  companyId: res.identifier ?? null,\n  peppolStatus: res.lookupStatus ?? 'error',\n  recommendedNextStep: res.recommendedNextStep ?? null,\n  profileSupported: res.profileSupported === true,\n  remainingUsd,\n  branch,\n  errorDetail: isHttpOrActorError ? (res.error?.message ?? res.error ?? 'Missing lookupStatus') : null,\n  humanApprovalSummary: (branch === 'HUMAN_APPROVAL_REQUIRED' || branch === 'AUTO_VERIFY_REGISTRY')\n    ? `Peppol SML/SMP confirmed Norwegian participant ${res.participantId}. Official Brreg legal registration status (active, bankruptcy, VAT) is not yet verified. Approve a separate $0.08 check on nordic-kyb-mcp to verify legal registration?`\n    : branch === 'MANUAL_REVIEW'\n      ? `Supplier ${src.participantId} requires manual review (registered=${String(res.registered)}, profileSupported=${String(res.profileSupported)}, nextStep=${String(res.recommendedNextStep)}).`\n      : branch === 'RETRY_LATER'\n        ? `Peppol SML/SMP temporarily unavailable for ${src.participantId}. Retry later.`\n        : branch === 'ERROR'\n          ? `Peppol lookup failed for ${src.participantId}.`\n          : 'Peppol check completed without Norwegian 0192 follow-up.'\n} }];"
+      },
+      "id": "decide-3branch",
+      "name": "Decide Onboarding Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "AUTO_VERIFY_REGISTRY", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "AUTO_VERIFY_REGISTRY"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "HUMAN_APPROVAL_REQUIRED", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HUMAN_APPROVAL_REQUIRED"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "READY_WITH_PEPPOL_ONLY", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "READY_WITH_PEPPOL_ONLY"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "MANUAL_REVIEW", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MANUAL_REVIEW"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "RETRY_LATER", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETRY_LATER"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "ERROR", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ERROR"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "none" }
+      },
+      "id": "route-3branch",
+      "name": "Route 3 Approval Branches",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1140, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~nordic-kyb-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"verify_company\",\n  \"country\": \"NO\",\n  \"companyIds\": {{ JSON.stringify([$json.companyId]) }},\n  \"includePeppol\": false,\n  \"includeVies\": false\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "kyb-auto-branch",
+      "name": "Branch 1 - Auto Verify Brreg (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1400, 60],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const kyb = $input.first().json ?? {};\nconst ctx = $('Decide Onboarding Branch').first().json;\nif (kyb.error || kyb.ok === false || !kyb.companyId) {\n  return [{ json: { ...ctx, status: 'ERROR', errorDetail: kyb.error?.message ?? kyb.error ?? 'Brreg KYB verification failed' } }];\n}\nif (kyb.available === false) {\n  return [{ json: { ...ctx, status: 'RETRY_LATER', kyb } }];\n}\nconst hasRiskFlag = Boolean(kyb.bankruptcy || kyb.inLiquidation || kyb.forcedDissolution);\nreturn [{ json: {\n  ...ctx,\n  status: hasRiskFlag ? 'MANUAL_REVIEW_QUEUE' : 'READY_VERIFIED',\n  kyb\n} }];"
+      },
+      "id": "kyb-post-validate",
+      "name": "Branch 1 - Validate Brreg Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1660, 60]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b2-st", "name": "status", "value": "AWAITING_HUMAN_APPROVAL", "type": "string" },
+            { "id": "b2-sum", "name": "humanApprovalSummary", "value": "={{ $json.humanApprovalSummary }}", "type": "string" },
+            { "id": "b2-cost", "name": "estimatedFollowupUsd", "value": 0.08005, "type": "number" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "human-branch",
+      "name": "Branch 2 - Format Human Approval Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1400, 180]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b3-st", "name": "status", "value": "READY_WITH_PEPPOL_ONLY", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "skip-branch",
+      "name": "Branch 3 - Ready With Peppol Only",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1400, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b4-st", "name": "status", "value": "MANUAL_REVIEW_QUEUE", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "manual-review-branch",
+      "name": "Branch 4 - Manual Review Queue",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1400, 420]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b5-st", "name": "status", "value": "RETRY_LATER", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "retry-later-branch",
+      "name": "Branch 5 - Retry Later",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1400, 540]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b6-st", "name": "status", "value": "ERROR", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "error-branch",
+      "name": "Branch 6 - Lookup Error",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1400, 660]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supplier Input", "type": "main", "index": 0 }]] },
+    "Supplier Input": { "main": [[{ "node": "Lookup Peppol SML/SMP (Apify)", "type": "main", "index": 0 }]] },
+    "Lookup Peppol SML/SMP (Apify)": { "main": [[{ "node": "Decide Onboarding Branch", "type": "main", "index": 0 }]] },
+    "Decide Onboarding Branch": { "main": [[{ "node": "Route 3 Approval Branches", "type": "main", "index": 0 }]] },
+    "Route 3 Approval Branches": {
+      "main": [
+        [{ "node": "Branch 1 - Auto Verify Brreg (Apify)", "type": "main", "index": 0 }],
+        [{ "node": "Branch 2 - Format Human Approval Prompt", "type": "main", "index": 0 }],
+        [{ "node": "Branch 3 - Ready With Peppol Only", "type": "main", "index": 0 }],
+        [{ "node": "Branch 4 - Manual Review Queue", "type": "main", "index": 0 }],
+        [{ "node": "Branch 5 - Retry Later", "type": "main", "index": 0 }],
+        [{ "node": "Branch 6 - Lookup Error", "type": "main", "index": 0 }]
+      ]
+    },
+    "Branch 1 - Auto Verify Brreg (Apify)": {
+      "main": [[{ "node": "Branch 1 - Validate Brreg Result", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false }
+}

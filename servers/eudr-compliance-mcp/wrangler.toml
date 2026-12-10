@@ -1,0 +1,19 @@
+name = "eudr-compliance-mcp"
+main = "dist/worker.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+routes = [
+  { pattern = "eudr.heimostudio.com", custom_domain = true }
+]
+
+[vars]
+X402_ENABLED = "true"
+X402_NETWORK = "base"
+X402_FACILITATOR_URL = "https://facilitator.payai.network"
+X402_RECIPIENT_ADDRESS = "0xe4E0E6f6fa7a69A9aa4977E8D579f122fFe5Ba3d"
+
+[observability]
+enabled = true
+head_sampling_rate = 1

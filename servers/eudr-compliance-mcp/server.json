@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonilindholm1-ui/eudr-compliance-mcp",
+  "title": "EUDR Pre-Flight Compliance & TRACES GeoJSON Validator MCP",
+  "version": "0.4.1",
+  "description": "EU EUDR (2023/1115) pre-flight: Annex I CN scope, country risk & TRACES WGS84 GeoJSON validator.",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://eudr.heimostudio.com/mcp"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/tonilindholm1-ui/nordic-kyb-mcp",
+    "source": "github"
+  }
+}

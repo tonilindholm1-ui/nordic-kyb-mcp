@@ -1,0 +1,308 @@
+{
+  "name": "Pre-Flight Peppol Recipient Profile Check Before Invoicing (EU + APAC)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Who is this for\nFinance, Accounts Payable, and ERP automation teams sending EU/APAC e-invoices (BIS Billing 3.0, PINT A-NZ/MY/SG/JP, XRechnung) who want to prevent bounced invoices before issuing.\n\n## How it works\n1. **Batch & Cumulative Spend Guard:** Loads invoice rows (`invoiceRowId`, `participantId`, `requiredProfile`) and enforces a cumulative `maxSpendUsd` cap and `maxRetries` limit across all passes and retries.\n2. **Live Peppol SML/SMP Lookup:** Queries `nordic-verify~global-peppol-einvoice-mcp` on Apify (`continueRegularOutput` + `60s` timeout) and correlates responses strictly by `participantId` and `requiredProfile`—never by blind array order.\n3. **Strict Profile Verification & Output Formatting:** Routes to **Format Confirmed Output Row** (`READY_FOR_INVOICING`, `autoSendInvoice: false`) only when `registered === true` and `profileSupported === true`. Connect those output nodes to your ERP, Google Sheets, Airtable, or Slack queue.\n\n## Setup\n1. Create an **HTTP Header Auth** credential in n8n: header name `Authorization`, value `Bearer YOUR_APIFY_TOKEN`, and attach it to **Lookup Peppol SML/SMP Profile (Apify)**.\n2. Replace the sample row in **Invoice Batch Input** with your ERP or spreadsheet rows.\n3. Try a free browser check first at: https://peppol.heimostudio.com/\n\n## Costs & limits\n- Calls the author's paid Apify Actor on your Apify account: **$0.02 per verified lookup + $0.00005 Apify Actor start** (`$0.00` lookup fee on invalid IDs or SML/SMP outages).\n- Each retry reserves an additional `$0.02005` against `maxSpendUsd` across the `Wait` loop. If a lookup hits the 60s timeout, check your Apify Console runs before re-running manually.",
+        "height": 460,
+        "width": 460,
+        "color": 3
+      },
+      "id": "sticky-overview-peppol",
+      "name": "Sticky Note - Overview & Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-260, 80]
+    },
+    {
+      "parameters": {
+        "content": "### 1. Input & Cumulative Budget Guard\nLoads invoice rows with `invoiceRowId` and reserves `$0.02005` per call against `maxSpendUsd` across all retries.",
+        "height": 120,
+        "width": 380,
+        "color": 7
+      },
+      "id": "sticky-step1-peppol",
+      "name": "Sticky Note - Step 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [240, 140]
+    },
+    {
+      "parameters": {
+        "content": "### 2. Peppol SML/SMP Check & Strict Match\nCalls Apify (`60s` timeout) and correlates by `participantId` + `requiredProfile`, requiring `profileSupported === true`.",
+        "height": 120,
+        "width": 380,
+        "color": 7
+      },
+      "id": "sticky-step2-peppol",
+      "name": "Sticky Note - Step 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [680, 140]
+    },
+    {
+      "parameters": {
+        "content": "### 3. Structured Output & Bounded Retries\nFormats `READY_FOR_INVOICING` or `MANUAL_REVIEW` output rows, and retries transient outages only within both retry and spend caps.",
+        "height": 120,
+        "width": 460,
+        "color": 7
+      },
+      "id": "sticky-step3-peppol",
+      "name": "Sticky Note - Step 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1120, 40]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger-peppol",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = [\n  {\n    invoiceRowId: 'INV-2026-001',\n    participantId: '0151:51824753556',\n    requiredProfile: 'PINT_ANZ',\n    retryCount: 0,\n    maxRetries: 2,\n    maxSpendUsd: 1.0,\n    batchReservedSpendUsd: 0\n  }\n];\nreturn rows.map((r) => ({ json: r }));"
+      },
+      "id": "sample-pid",
+      "name": "Invoice Batch Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const UNIT_COST_USD = 0.02005;\nconst items = $input.all();\nconst maxSpend = Number(items[0]?.json?.maxSpendUsd ?? 1.0);\nconst priorReserved = items.reduce((max, i) => Math.max(max, Number(i.json?.batchReservedSpendUsd ?? 0)), 0);\nconst thisPassCost = items.length * UNIT_COST_USD;\nconst nextTotalReserved = Number((priorReserved + thisPassCost).toFixed(5));\nif (nextTotalReserved > maxSpend) {\n  throw new Error(`Batch blocked: cumulative reserved cost $${nextTotalReserved.toFixed(5)} exceeds maxSpendUsd $${maxSpend.toFixed(2)}`);\n}\nreturn items\n  .filter((item) => Number(item.json?.retryCount ?? 0) <= Number(item.json?.maxRetries ?? 2))\n  .map((item) => ({\n    json: {\n      ...item.json,\n      maxSpendUsd: maxSpend,\n      batchReservedSpendUsd: nextTotalReserved\n    }\n  }));"
+      },
+      "id": "budget-guard-peppol",
+      "name": "Budget & Retry Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~global-peppol-einvoice-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"lookup_participant\",\n  \"participantId\": {{ JSON.stringify($json.participantId) }},\n  \"requiredProfile\": {{ JSON.stringify($json.requiredProfile) }},\n  \"network\": \"production\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "apify-peppol-lookup",
+      "name": "Lookup Peppol SML/SMP Profile (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 300],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const norm = (v) => String(v ?? '').trim().toLowerCase();\nconst sourceRows = $('Budget & Retry Guard').all();\nconst apiItems = $input.all();\nconst usedApiIndices = new Set();\n\nconst findMatchingResponse = (src, srcIdx) => {\n  const srcPid = norm(src.participantId);\n  const srcProf = norm(src.requiredProfile);\n\n  // 1. Exact participantId + requiredProfile match\n  for (let i = 0; i < apiItems.length; i++) {\n    if (usedApiIndices.has(i)) continue;\n    const r = apiItems[i]?.json ?? {};\n    if (r.participantId && norm(r.participantId) === srcPid && (!srcProf || !r.requiredProfile || norm(r.requiredProfile) === srcProf)) {\n      usedApiIndices.add(i);\n      return r;\n    }\n  }\n\n  // 2. Fallback only when pairedItem explicitly points to srcIdx and participantId does not conflict\n  for (let i = 0; i < apiItems.length; i++) {\n    if (usedApiIndices.has(i)) continue;\n    const item = apiItems[i];\n    const r = item?.json ?? {};\n    const paired = item?.pairedItem;\n    const pairedIdx = typeof paired === 'number' ? paired : paired?.item;\n    if (pairedIdx === srcIdx && (!r.participantId || norm(r.participantId) === srcPid)) {\n      usedApiIndices.add(i);\n      return r;\n    }\n  }\n\n  // 3. Single-row batch error response without participantId echo\n  if (sourceRows.length === 1 && apiItems.length === 1 && !usedApiIndices.has(0)) {\n    const r = apiItems[0]?.json ?? {};\n    if (!r.participantId && (Boolean(r.error) || r.ok === false)) {\n      usedApiIndices.add(0);\n      return r;\n    }\n  }\n\n  return null;\n};\n\nreturn sourceRows.map((srcItem, srcIdx) => {\n  const src = srcItem.json ?? {};\n  const res = findMatchingResponse(src, srcIdx);\n  const baseOut = {\n    invoiceRowId: src.invoiceRowId ?? `row-${srcIdx + 1}`,\n    participantId: src.participantId ?? null,\n    requiredProfile: src.requiredProfile ?? null,\n    retryCount: Number(src.retryCount ?? 0),\n    maxRetries: Number(src.maxRetries ?? 2),\n    maxSpendUsd: Number(src.maxSpendUsd ?? 1.0),\n    batchReservedSpendUsd: Number(src.batchReservedSpendUsd ?? 0.02005),\n    checkedAt: new Date().toISOString()\n  };\n\n  if (!res || Object.keys(res).length === 0) {\n    return {\n      json: {\n        ...baseOut,\n        profileSupported: false,\n        recommendedNextStep: 'MANUAL_REVIEW',\n        source: 'Peppol SML/SMP (Apify)',\n        reason: 'Missing or mismatched lookup response for invoice row'\n      }\n    };\n  }\n\n  const hasReqProfile = String(src.requiredProfile ?? '').trim().length > 0;\n  const errCode = res.error?.code ?? null;\n  const errStatus = Number(res.error?.status ?? res.error?.httpCode ?? 0);\n  const isPermanentAppError =\n    errCode === 'INVALID_INPUT' ||\n    errCode === 'PAYMENT_CHARGE_FAILED' ||\n    (errStatus >= 400 && errStatus < 500 && errStatus !== 408 && errStatus !== 429);\n  const isTransientError = (Boolean(res.error) || res.ok === false) && !isPermanentAppError;\n\n  const strictVerified =\n    res.ok === true &&\n    res.registered === true &&\n    hasReqProfile &&\n    res.profileSupported === true &&\n    res.recommendedNextStep === 'PROCEED';\n\n  const step = isPermanentAppError\n    ? 'MANUAL_REVIEW'\n    : isTransientError\n      ? 'RETRY_LATER'\n      : strictVerified\n        ? 'PROCEED'\n        : 'MANUAL_REVIEW';\n\n  const reason =\n    res.error?.message ??\n    res.reason ??\n    (step === 'PROCEED'\n      ? 'Recipient and required profile verified'\n      : !hasReqProfile\n        ? 'Missing requiredProfile; manual confirmation required'\n        : res.lookupStatus\n          ? `Lookup status: ${res.lookupStatus} (registered=${String(res.registered)}, profileSupported=${String(res.profileSupported)})`\n          : 'Needs manual review');\n\n  return {\n    json: {\n      ...baseOut,\n      profileSupported: res.profileSupported === true,\n      recommendedNextStep: step,\n      source: res.source ?? 'Peppol SML/SMP (Apify)',\n      reason\n    }\n  };\n});"
+      },
+      "id": "merge-peppol-row",
+      "name": "Merge Result With Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1080, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.recommendedNextStep }}",
+                    "rightValue": "PROCEED",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PROCEED"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.recommendedNextStep }}",
+                    "rightValue": "RETRY_LATER",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETRY_LATER"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "route-step",
+      "name": "Route By Peppol Verification",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1300, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "st-ok", "name": "status", "value": "READY_FOR_INVOICING", "type": "string" },
+            { "id": "id-ok", "name": "invoiceRowId", "value": "={{ $json.invoiceRowId }}", "type": "string" },
+            { "id": "pid-ok", "name": "participantId", "value": "={{ $json.participantId }}", "type": "string" },
+            { "id": "prof-ok", "name": "requiredProfile", "value": "={{ $json.requiredProfile }}", "type": "string" },
+            { "id": "psup-ok", "name": "profileSupported", "value": "={{ $json.profileSupported }}", "type": "boolean" },
+            { "id": "src-ok", "name": "source", "value": "={{ $json.source }}", "type": "string" },
+            { "id": "ts-ok", "name": "checkedAt", "value": "={{ $json.checkedAt }}", "type": "string" },
+            { "id": "auto-ok", "name": "autoSendInvoice", "value": false, "type": "boolean" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "proceed-node",
+      "name": "Format Confirmed Output Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1560, 140]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "can-retry-count",
+              "leftValue": "={{ $json.retryCount }}",
+              "rightValue": "={{ $json.maxRetries }}",
+              "operator": { "type": "number", "operation": "lt" }
+            },
+            {
+              "id": "can-retry-spend",
+              "leftValue": "={{ Number((Number($json.batchReservedSpendUsd ?? 0) + 0.02005).toFixed(5)) }}",
+              "rightValue": "={{ Number($json.maxSpendUsd ?? 1.0) }}",
+              "operator": { "type": "number", "operation": "lte" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "can-retry-node",
+      "name": "Can Retry Under Cap?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "minutes"
+      },
+      "id": "wait-retry-node",
+      "name": "Wait Before Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1800, 220]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "inc-retry", "name": "retryCount", "value": "={{ $json.retryCount + 1 }}", "type": "number" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "inc-retry-node",
+      "name": "Increment Retry Counter",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2020, 220]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "st-rev", "name": "status", "value": "MANUAL_REVIEW", "type": "string" },
+            { "id": "id-rev", "name": "invoiceRowId", "value": "={{ $json.invoiceRowId }}", "type": "string" },
+            { "id": "pid-rev", "name": "participantId", "value": "={{ $json.participantId }}", "type": "string" },
+            { "id": "prof-rev", "name": "requiredProfile", "value": "={{ $json.requiredProfile }}", "type": "string" },
+            { "id": "rsn-rev", "name": "reason", "value": "={{ $json.reason }}", "type": "string" },
+            { "id": "rc-rev", "name": "retryCount", "value": "={{ $json.retryCount }}", "type": "number" },
+            { "id": "sp-rev", "name": "batchReservedSpendUsd", "value": "={{ $json.batchReservedSpendUsd }}", "type": "number" },
+            { "id": "src-rev", "name": "source", "value": "={{ $json.source }}", "type": "string" },
+            { "id": "ts-rev", "name": "checkedAt", "value": "={{ $json.checkedAt }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "review-node",
+      "name": "Format Review Queue Output Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1800, 440]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Invoice Batch Input", "type": "main", "index": 0 }]]
+    },
+    "Invoice Batch Input": {
+      "main": [[{ "node": "Budget & Retry Guard", "type": "main", "index": 0 }]]
+    },
+    "Budget & Retry Guard": {
+      "main": [[{ "node": "Lookup Peppol SML/SMP Profile (Apify)", "type": "main", "index": 0 }]]
+    },
+    "Lookup Peppol SML/SMP Profile (Apify)": {
+      "main": [[{ "node": "Merge Result With Row", "type": "main", "index": 0 }]]
+    },
+    "Merge Result With Row": {
+      "main": [[{ "node": "Route By Peppol Verification", "type": "main", "index": 0 }]]
+    },
+    "Route By Peppol Verification": {
+      "main": [
+        [{ "node": "Format Confirmed Output Row", "type": "main", "index": 0 }],
+        [{ "node": "Can Retry Under Cap?", "type": "main", "index": 0 }],
+        [{ "node": "Format Review Queue Output Row", "type": "main", "index": 0 }]
+      ]
+    },
+    "Can Retry Under Cap?": {
+      "main": [
+        [{ "node": "Wait Before Retry", "type": "main", "index": 0 }],
+        [{ "node": "Format Review Queue Output Row", "type": "main", "index": 0 }]
+      ]
+    },
+    "Wait Before Retry": {
+      "main": [[{ "node": "Increment Retry Counter", "type": "main", "index": 0 }]]
+    },
+    "Increment Retry Counter": {
+      "main": [[{ "node": "Budget & Retry Guard", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false }
+}

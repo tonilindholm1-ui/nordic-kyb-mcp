@@ -1,0 +1,60 @@
+{
+  "title": "EUDR Pre-Flight Compliance Input",
+  "description": "Check EUDR Annex I HS/CN scope, (EU) 2025/1093 country risk tier, or validate EU TRACES WGS84 GeoJSON plots.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string",
+      "description": "Compliance check to execute.",
+      "enum": ["preflight", "check_cn", "country_risk", "validate_geojson"],
+      "default": "preflight",
+      "prefill": "preflight",
+      "editor": "select"
+    },
+    "cnCode": {
+      "title": "HS / CN Tariff Code",
+      "type": "string",
+      "description": "4 to 10 digit HS/CN tariff code (e.g. 151110 for palm oil, 090121 for coffee, 1801 for cocoa, 4407 for sawn wood).",
+      "default": "151110",
+      "prefill": "151110",
+      "editor": "textfield"
+    },
+    "countryCode": {
+      "title": "Production Country (ISO-2)",
+      "type": "string",
+      "description": "Two-letter ISO country code of production (e.g. MY, BR, ID, CI, FI, BY).",
+      "default": "MY",
+      "prefill": "MY",
+      "editor": "textfield"
+    },
+    "geojson": {
+      "title": "Plot GeoJSON",
+      "type": "object",
+      "description": "Optional GeoJSON FeatureCollection, Feature, Point, Polygon, or MultiPolygon for EU TRACES validation.",
+      "editor": "json"
+    },
+    "commodity": {
+      "title": "Commodity (for GeoJSON)",
+      "type": "string",
+      "description": "Optional EUDR commodity when running standalone validate_geojson.",
+      "enum": ["cattle", "cocoa", "coffee", "oil_palm", "rubber", "soya", "wood"],
+      "editor": "select"
+    },
+    "enterpriseSize": {
+      "title": "Enterprise Size",
+      "type": "string",
+      "description": "Determines EUDR application deadline (30 Dec 2026 vs 30 Jun 2027).",
+      "enum": ["MEDIUM_OR_LARGE", "MICRO_OR_SMALL"],
+      "default": "MEDIUM_OR_LARGE",
+      "editor": "select"
+    },
+    "declaredAreaHectares": {
+      "title": "Declared Area (hectares)",
+      "type": "number",
+      "description": "Optional declared plot area in hectares for 4-hectare rule & area cross-check.",
+      "editor": "number"
+    }
+  }
+}

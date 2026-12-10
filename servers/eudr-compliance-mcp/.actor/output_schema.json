@@ -1,0 +1,14 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "EUDR Pre-Flight Compliance Output",
+  "description": "Annex I HS/CN scope, (EU) 2025/1093 country risk tier, and TRACES GeoJSON validation results.",
+  "type": "object",
+  "properties": {
+    "results": {
+      "type": "string",
+      "title": "Compliance Results Dataset",
+      "description": "Dataset containing EUDR CN scope, country risk, GeoJSON validation, and pre-flight assessment results.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    }
+  }
+}

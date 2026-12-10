@@ -1,0 +1,37 @@
+{
+  "apify-actor-start": {
+    "eventTitle": "Actor start",
+    "eventDescription": "Apify platform fee charged once when an Actor run starts.",
+    "eventPriceUsd": 0.00005
+  },
+  "company-search": {
+    "eventTitle": "Nordic Company Search",
+    "eventDescription": "Charged per FI/NO company search by name, city, or NACE industry code (up to 25 matches).",
+    "eventPriceUsd": 0.05
+  },
+  "company-kyb-verified": {
+    "eventTitle": "Nordic Company KYB Verified",
+    "eventDescription": "Charged per verified FI/NO company profile (YTJ/Brreg + VIES + Peppol + risk flags).",
+    "eventPriceUsd": 0.08
+  },
+  "company-financials": {
+    "eventTitle": "Nordic Company Financial Statement",
+    "eventDescription": "Charged per official FI PRH XBRL or NO Brreg Regnskap financial lookup.",
+    "eventPriceUsd": 0.12
+  },
+  "company-full-dd": {
+    "eventTitle": "Nordic Full Due Diligence",
+    "eventDescription": "Charged per combined KYB + Financials + deterministic PASS/REVIEW/HIGH_RISK verdict.",
+    "eventPriceUsd": 0.15
+  },
+  "tender-search": {
+    "eventTitle": "Nordic Public Tender Search",
+    "eventDescription": "Charged per Nordic public procurement search (EU TED v3 + optional Hilma).",
+    "eventPriceUsd": 0.05
+  },
+  "resolved-company": {
+    "eventTitle": "FI company resolved (Y-tunnus)",
+    "eventDescription": "Charged per unique resolved Finnish company (Y-tunnus); $0.00 for duplicates, chains, not_found, or previewOnly.",
+    "eventPriceUsd": 0.05
+  }
+}

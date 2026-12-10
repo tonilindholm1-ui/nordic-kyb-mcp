@@ -1,0 +1,14 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "Global Peppol & E-Invoice Validation Output",
+  "description": "Live Peppol SML/SMP discovery, XML validation, and e-invoicing mandate routing results.",
+  "type": "object",
+  "properties": {
+    "results": {
+      "type": "string",
+      "title": "Validation Results Dataset",
+      "description": "Dataset containing Peppol SML/SMP lookup, XML validation, and mandate routing items.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    }
+  }
+}

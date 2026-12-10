@@ -1,0 +1,33 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "verdict": { "type": "string" },
+      "applicableFrom": { "type": "string" },
+      "tracesReady": { "type": "boolean" },
+      "totalAreaHectares": { "type": "number" },
+      "errors": { "type": "array" }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": ["ok", "verdict", "applicableFrom", "tracesReady", "totalAreaHectares", "errors"]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "ok": { "label": "OK", "format": "boolean" },
+          "verdict": { "label": "Verdict", "format": "text" },
+          "applicableFrom": { "label": "Deadline", "format": "text" },
+          "tracesReady": { "label": "TRACES Ready", "format": "boolean" },
+          "totalAreaHectares": { "label": "Area (ha)", "format": "number" },
+          "errors": { "label": "Errors", "format": "array" }
+        }
+      }
+    }
+  }
+}

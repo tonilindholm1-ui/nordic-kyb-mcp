@@ -1,0 +1,21 @@
+{
+  "actorSpecification": 1,
+  "name": "nordic-vat-einvoice-mcp",
+  "title": "EU & Nordic VAT, Finvoice/Peppol XML & Payment ID Validator MCP",
+  "description": "Deterministic EU-27 & Nordic VAT validator (live VIES, FI 25.5%/13.5%, construction reverse charge AVL 8c, household deduction), Finvoice 3.0 & Peppol BIS 3.0 XML validator, and IBAN/FI/RF/KID/OCR checksum validator.",
+  "version": "0.1",
+  "minMemoryMbytes": 128,
+  "maxMemoryMbytes": 512,
+  "usesStandbyMode": true,
+  "webServerMcpPath": "/mcp",
+  "webServerSchema": "./web_server_openapi.json",
+  "meta": {
+    "templateId": "ts-mcp-pay-per-event"
+  },
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonilindholm1-ui/nordic-vat-einvoice-mcp",
+  "title": "EU & Nordic VAT, Finvoice/Peppol XML & Payment Reference Validator MCP",
+  "version": "0.4.1",
+  "description": "EU-27 & Nordic VAT rules (live VIES), Finvoice 3.0 & Peppol XML validator, IBAN/RF/KID/OCR.",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://vat.heimostudio.com/mcp"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/tonilindholm1-ui/nordic-kyb-mcp",
+    "source": "github"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@jarvis-marketplace/eudr-compliance-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/mcp/server.js",
+  "types": "./dist/mcp/server.d.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node ../../scripts/build-worker-generic.mjs eudr-compliance-mcp && node ../../scripts/build-apify-generic.mjs eudr-compliance-mcp",
+    "dev:apify": "node --import tsx src/entry-apify.ts"
+  },
+  "dependencies": {
+    "@jarvis-marketplace/mcp-kit": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.1"
+  }
+}

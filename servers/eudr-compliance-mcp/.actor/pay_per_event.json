@@ -1,0 +1,22 @@
+{
+  "eudr-cn-checked": {
+    "eventTitle": "EUDR Annex I CN Scope Checked",
+    "eventDescription": "Charged per EUDR Annex I HS/CN tariff code scope check.",
+    "eventPriceUsd": 0.02
+  },
+  "eudr-risk-checked": {
+    "eventTitle": "EUDR Country Risk Tier Checked",
+    "eventDescription": "Charged per (EU) 2025/1093 country risk benchmarking lookup.",
+    "eventPriceUsd": 0.02
+  },
+  "eudr-geojson-validated": {
+    "eventTitle": "EUDR TRACES GeoJSON Validated",
+    "eventDescription": "Charged per EU TRACES WGS84 GeoJSON validation (precision, area, self-intersection, 4ha).",
+    "eventPriceUsd": 0.04
+  },
+  "eudr-preflight-assessed": {
+    "eventTitle": "EUDR Full Pre-Flight Assessed",
+    "eventDescription": "Charged per combined CN scope + country risk + TRACES GeoJSON pre-flight assessment.",
+    "eventPriceUsd": 0.06
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonilindholm1-ui/global-peppol-einvoice-mcp",
+  "title": "Global Peppol PINT & EU/APAC E-Invoice + Live SML/SMP MCP",
+  "version": "0.4.1",
+  "description": "Live Peppol SML/SMP lookup, PINT/BIS 3.0/XRechnung/CII XML validator & 2026-2027 mandates.",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://peppol.heimostudio.com/mcp"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/tonilindholm1-ui/nordic-kyb-mcp",
+    "source": "github"
+  }
+}

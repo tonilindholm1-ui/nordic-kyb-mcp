@@ -1,0 +1,56 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Nordic KYB, Compliance, Financials & Public Tender MCP",
+    "version": "0.2.0",
+    "description": "Streamable HTTP MCP server for deterministic Nordic KYB verification, PRH XBRL / Brreg financial statements, Peppol e-invoicing, EU VIES, and Nordic public tenders."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "Server status"
+          }
+        }
+      }
+    },
+    "/.well-known/mcp/server-card.json": {
+      "get": {
+        "summary": "MCP Server Discovery Card",
+        "responses": {
+          "200": {
+            "description": "Machine-readable server metadata and tool pricing"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "Streamable HTTP MCP JSON-RPC 2.0 endpoint",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "jsonrpc": { "type": "string", "example": "2.0" },
+                  "id": { "type": "integer", "example": 1 },
+                  "method": { "type": "string", "example": "tools/list" },
+                  "params": { "type": "object" }
+                },
+                "required": ["jsonrpc", "method"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "JSON-RPC 2.0 response" },
+          "402": { "description": "x402 Payment Required" }
+        }
+      }
+    }
+  }
+}

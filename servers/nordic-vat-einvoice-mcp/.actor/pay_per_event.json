@@ -1,0 +1,17 @@
+{
+  "vat-rule-validated": {
+    "eventTitle": "EU/Nordic VAT & Rule Validated",
+    "eventDescription": "Charged per live VIES + deterministic EU/Nordic VAT rule & reverse-charge check.",
+    "eventPriceUsd": 0.03
+  },
+  "einvoice-xml-validated": {
+    "eventTitle": "Finvoice / Peppol E-Invoice XML Validated",
+    "eventDescription": "Charged per Finvoice 3.0 or Peppol BIS 3.0 XML structure & arithmetic validation.",
+    "eventPriceUsd": 0.06
+  },
+  "payment-id-validated": {
+    "eventTitle": "Nordic/EU Payment Reference Validated",
+    "eventDescription": "Charged per IBAN, Finnish 7-3-1, ISO 11649 RF, Norwegian KID, or Swedish OCR validation.",
+    "eventPriceUsd": 0.02
+  }
+}

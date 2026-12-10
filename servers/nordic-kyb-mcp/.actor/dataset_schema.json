@@ -1,0 +1,43 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "country": { "type": "string" },
+      "companyId": { "type": "string" },
+      "name": { "type": "string" },
+      "status": { "type": "string" },
+      "dd_verdict": { "type": "string" },
+      "dd_score": { "type": "number" },
+      "risk_flags": { "type": "array" }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": [
+          "country",
+          "companyId",
+          "name",
+          "status",
+          "dd_verdict",
+          "dd_score",
+          "risk_flags"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "country": { "label": "Country", "format": "text" },
+          "companyId": { "label": "Company ID", "format": "text" },
+          "name": { "label": "Name", "format": "text" },
+          "status": { "label": "Status", "format": "text" },
+          "dd_verdict": { "label": "DD Verdict", "format": "text" },
+          "dd_score": { "label": "DD Score", "format": "number" },
+          "risk_flags": { "label": "Risk Flags", "format": "array" }
+        }
+      }
+    }
+  }
+}

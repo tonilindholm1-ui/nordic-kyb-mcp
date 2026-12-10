@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tonilindholm1-ui/nordic-kyb-mcp",
+  "title": "Nordic KYB, Compliance, Financials & Public Tender MCP",
+  "version": "0.4.1",
+  "description": "Nordic KYB (PRH/Brreg), FI Y-tunnus batch resolver, financials, EU VIES, Peppol & TED tenders.",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://kyb.heimostudio.com/mcp"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/tonilindholm1-ui/nordic-kyb-mcp",
+    "source": "github"
+  }
+}
