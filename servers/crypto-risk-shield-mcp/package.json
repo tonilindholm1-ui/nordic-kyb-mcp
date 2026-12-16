@@ -1,0 +1,15 @@
+{
+  "name": "@jarvis-marketplace/crypto-risk-shield-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node ../../scripts/build-worker-generic.mjs crypto-risk-shield-mcp",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "@jarvis-marketplace/mcp-kit": "*",
+    "zod": "^3.24.1"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "actorSpecification": 1,
+  "name": "global-peppol-einvoice-mcp",
+  "title": "Global Peppol PINT & E-Invoice + Live SML/SMP MCP",
+  "description": "Live Peppol SML DNS NAPTR & SMP ServiceGroup lookup, Peppol BIS 3.0 / PINT (MY, SG, AU, NZ, JP) / XRechnung UBL & CII XML validator, and 2026-2027 EU/APAC e-invoicing mandate router.",
+  "version": "0.1",
+  "minMemoryMbytes": 128,
+  "maxMemoryMbytes": 512,
+  "usesStandbyMode": true,
+  "webServerMcpPath": "/mcp",
+  "webServerSchema": "./web_server_openapi.json",
+  "meta": {
+    "templateId": "ts-mcp-pay-per-event"
+  },
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
+}

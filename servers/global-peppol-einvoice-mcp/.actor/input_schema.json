@@ -1,0 +1,60 @@
+{
+  "title": "Global Peppol & E-Invoice Validator Input",
+  "description": "Run a live Peppol SML/SMP lookup, validate UBL/PINT/CII XML, or inspect 2026-2027 country e-invoicing mandates.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string",
+      "description": "Operation to execute.",
+      "enum": ["lookup_participant", "validate_einvoice", "mandate_route"],
+      "default": "lookup_participant",
+      "prefill": "lookup_participant",
+      "editor": "select"
+    },
+    "participantId": {
+      "title": "Peppol Participant ID",
+      "type": "string",
+      "description": "ISO 6523 ICD:ID participant identifier (e.g. 0151:51824753556 for Australia ABN or 0192:923609016 for Norway).",
+      "default": "0151:51824753556",
+      "prefill": "0151:51824753556",
+      "editor": "textfield"
+    },
+    "requiredProfile": {
+      "title": "Required Peppol Profile",
+      "type": "string",
+      "description": "Optional profile to verify (e.g. PINT_ANZ, PINT_MY, PINT_SG, BIS_3_0).",
+      "editor": "textfield"
+    },
+    "network": {
+      "title": "Peppol Network",
+      "type": "string",
+      "description": "Peppol SML zone: production or test.",
+      "enum": ["production", "test"],
+      "default": "production",
+      "editor": "select"
+    },
+    "xmlPayload": {
+      "title": "E-Invoice XML Payload",
+      "type": "string",
+      "description": "Raw Peppol BIS 3.0, PINT, XRechnung UBL, or UN/CEFACT CII XML (for validate_einvoice).",
+      "editor": "textarea"
+    },
+    "expectedProfile": {
+      "title": "Expected XML Profile",
+      "type": "string",
+      "description": "Optional profile enforcement (AUTO, PINT, BIS_3_0, XRECHNUNG, CII).",
+      "enum": ["AUTO", "PINT", "BIS_3_0", "XRECHNUNG", "CII"],
+      "default": "AUTO",
+      "editor": "select"
+    },
+    "country": {
+      "title": "Country Code (ISO-2)",
+      "type": "string",
+      "description": "Two-letter country code for mandate lookup (e.g. MY, SG, AU, DE, BE, PL, FR, NO).",
+      "default": "MY",
+      "editor": "textfield"
+    }
+  }
+}

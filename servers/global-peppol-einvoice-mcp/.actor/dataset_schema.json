@@ -1,0 +1,33 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "participantId": { "type": "string" },
+      "registered": { "type": "boolean" },
+      "smpUrl": { "type": "string" },
+      "valid": { "type": "boolean" },
+      "detectedFormat": { "type": "string" }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": ["ok", "participantId", "registered", "smpUrl", "valid", "detectedFormat"]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "ok": { "label": "OK", "format": "boolean" },
+          "participantId": { "label": "Participant ID", "format": "text" },
+          "registered": { "label": "Peppol Registered", "format": "boolean" },
+          "smpUrl": { "label": "SMP URL", "format": "text" },
+          "valid": { "label": "XML Valid", "format": "boolean" },
+          "detectedFormat": { "label": "Format", "format": "text" }
+        }
+      }
+    }
+  }
+}

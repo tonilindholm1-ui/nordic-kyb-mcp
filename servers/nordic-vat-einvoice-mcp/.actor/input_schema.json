@@ -1,0 +1,66 @@
+{
+  "title": "EU & Nordic VAT, E-Invoice & Payment ID Validator Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string",
+      "enum": ["validate_vat", "validate_einvoice", "validate_payment_ids"],
+      "default": "validate_vat",
+      "description": "Select EU/Nordic VAT & rule check, Finvoice/Peppol XML validation, or IBAN/reference checksum validation."
+    },
+    "vatId": {
+      "title": "VAT ID",
+      "type": "string",
+      "editor": "textfield",
+      "prefill": "FI01120389",
+      "description": "EU or Norwegian VAT number (e.g. FI01120389, SE556036079301, NO923609016MVA)."
+    },
+    "sellerCountry": {
+      "title": "Seller Country",
+      "type": "string",
+      "editor": "textfield",
+      "default": "FI",
+      "description": "ISO-2 seller country code (e.g. FI, SE, NO, DE)."
+    },
+    "buyerCountry": {
+      "title": "Buyer Country",
+      "type": "string",
+      "editor": "textfield",
+      "default": "FI",
+      "description": "ISO-2 buyer country code (e.g. FI, SE, NO, DE)."
+    },
+    "isConstructionService": {
+      "title": "Finnish Construction Service (AVL 8c)",
+      "type": "boolean",
+      "default": false,
+      "description": "Set true to evaluate Finnish construction reverse-charge VAT (AVL 8c)."
+    },
+    "xmlPayload": {
+      "title": "E-Invoice XML Payload",
+      "type": "string",
+      "editor": "textarea",
+      "description": "Finvoice 3.0 or Peppol BIS 3.0 (UBL 2.1) XML document string when action is validate_einvoice."
+    },
+    "iban": {
+      "title": "IBAN",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Bank account IBAN to validate (MOD-97 + country length)."
+    },
+    "reference": {
+      "title": "Payment Reference",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Finnish 7-3-1, RF (ISO 11649), Norwegian KID, or Swedish OCR reference number."
+    },
+    "referenceType": {
+      "title": "Reference Type",
+      "type": "string",
+      "enum": ["FI_VIITE", "RF", "NO_KID", "SE_OCR"],
+      "default": "FI_VIITE",
+      "description": "Payment reference format to validate."
+    }
+  }
+}

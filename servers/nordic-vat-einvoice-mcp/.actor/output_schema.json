@@ -1,0 +1,14 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "EU & Nordic VAT, E-Invoice & Payment Validation Output",
+  "description": "Validated EU/Nordic VAT rules, Finvoice/Peppol XML results, and IBAN/reference checksums.",
+  "type": "object",
+  "properties": {
+    "results": {
+      "type": "string",
+      "title": "Validation Results Dataset",
+      "description": "Dataset containing all VAT, e-invoice XML, and payment reference validation results.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    }
+  }
+}

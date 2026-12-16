@@ -1,0 +1,56 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "EU & Nordic VAT, Finvoice/Peppol XML & Payment ID Validator MCP",
+    "version": "0.1.0",
+    "description": "Streamable HTTP MCP server for live EU VIES, EU-27/Nordic VAT rules, Finvoice 3.0 & Peppol BIS 3.0 XML math/schema validation, and IBAN/FI/RF/KID/OCR checksums."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "Server status"
+          }
+        }
+      }
+    },
+    "/.well-known/mcp/server-card.json": {
+      "get": {
+        "summary": "MCP Server Discovery Card",
+        "responses": {
+          "200": {
+            "description": "Machine-readable server metadata and tool pricing"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "Streamable HTTP MCP JSON-RPC 2.0 endpoint",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "jsonrpc": { "type": "string", "example": "2.0" },
+                  "id": { "type": "integer", "example": 1 },
+                  "method": { "type": "string", "example": "tools/list" },
+                  "params": { "type": "object" }
+                },
+                "required": ["jsonrpc", "method"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "JSON-RPC 2.0 response" },
+          "402": { "description": "x402 Payment Required" }
+        }
+      }
+    }
+  }
+}

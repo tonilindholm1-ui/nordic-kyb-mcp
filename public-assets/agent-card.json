@@ -1,0 +1,45 @@
+{
+  "name": "Nordic & Global Compliance MCP Suite",
+  "description": "Deterministic MCP servers for Global Peppol SML/SMP & PINT e-invoicing, EUDR (EU 2023/1115 & 2025/1093) TRACES GeoJSON compliance, Nordic KYB/financials, and EU VAT/payment validation.",
+  "url": "https://heimostudio.com",
+  "version": "0.4.3",
+  "provider": { "organization": "Heimo Studio / Nordic Verify", "email": "support@heimostudio.com" },
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false
+  },
+  "skills": [
+    {
+      "id": "global-peppol-einvoice-mcp",
+      "name": "Global Peppol PINT & E-Invoice + Live SML/SMP Lookup",
+      "apifyStoreUrl": "https://apify.com/nordic-verify/global-peppol-einvoice-mcp",
+      "apifyMcpEndpoint": "https://nordic-verify--global-peppol-einvoice-mcp.apify.actor/mcp",
+      "endpoint": "https://peppol.heimostudio.com/mcp",
+      "payment": { "protocol": "x402", "currency": "USDC", "network": "base" }
+    },
+    {
+      "id": "eudr-compliance-mcp",
+      "name": "EUDR Pre-Flight Compliance & TRACES GeoJSON Validator",
+      "apifyStoreUrl": "https://apify.com/nordic-verify/eudr-compliance-mcp",
+      "apifyMcpEndpoint": "https://nordic-verify--eudr-compliance-mcp.apify.actor/mcp",
+      "endpoint": "https://eudr.heimostudio.com/mcp",
+      "payment": { "protocol": "x402", "currency": "USDC", "network": "base" }
+    },
+    {
+      "id": "nordic-kyb-mcp",
+      "name": "Nordic KYB, Financials & Public Tenders",
+      "apifyStoreUrl": "https://apify.com/nordic-verify/nordic-kyb-mcp",
+      "apifyMcpEndpoint": "https://nordic-verify--nordic-kyb-mcp.apify.actor/mcp",
+      "endpoint": "https://kyb.heimostudio.com/mcp",
+      "payment": { "protocol": "x402", "currency": "USDC", "network": "base" }
+    },
+    {
+      "id": "nordic-vat-einvoice-mcp",
+      "name": "EU & Nordic VAT, Finvoice/Peppol XML & Payment IDs",
+      "apifyStoreUrl": "https://apify.com/nordic-verify/nordic-vat-einvoice-mcp",
+      "apifyMcpEndpoint": "https://nordic-verify--nordic-vat-einvoice-mcp.apify.actor/mcp",
+      "endpoint": "https://vat.heimostudio.com/mcp",
+      "payment": { "protocol": "x402", "currency": "USDC", "network": "base" }
+    }
+  ]
+}

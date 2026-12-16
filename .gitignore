@@ -1,0 +1,7 @@
+node_modules/
+dist/
+apify-bundle/
+.env
+.env.*
+!.env.example
+*.log

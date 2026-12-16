@@ -1,0 +1,14 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "Nordic KYB, Due Diligence & Public Tender Output",
+  "description": "Verified Nordic company KYB profiles, official financial statements, risk flags, and public procurement notices.",
+  "type": "object",
+  "properties": {
+    "results": {
+      "type": "string",
+      "title": "Verified Results Dataset",
+      "description": "Dataset containing all verified company profiles, financial statements, or tender notices.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    }
+  }
+}

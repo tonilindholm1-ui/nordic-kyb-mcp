@@ -1,0 +1,17 @@
+{
+  "peppol-smp-lookup": {
+    "eventTitle": "Peppol SML/SMP Live Lookup",
+    "eventDescription": "Charged per live Peppol SML DNS NAPTR + SMP ServiceGroup lookup.",
+    "eventPriceUsd": 0.02
+  },
+  "global-einvoice-validated": {
+    "eventTitle": "Global E-Invoice XML Validated",
+    "eventDescription": "Charged per Peppol BIS 3.0, PINT, XRechnung UBL, or CII XML validation.",
+    "eventPriceUsd": 0.04
+  },
+  "einvoice-mandate-routed": {
+    "eventTitle": "E-Invoicing Mandate Route Checked",
+    "eventDescription": "Charged per 2026-2027 EU/APAC/MEA e-invoicing mandate and routing lookup.",
+    "eventPriceUsd": 0.02
+  }
+}

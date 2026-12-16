@@ -1,0 +1,33 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "valid": { "type": "boolean" },
+      "format": { "type": "string" },
+      "applicableVatRate": { "type": "number" },
+      "reverseCharge": { "type": "boolean" },
+      "errors": { "type": "array" }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": ["ok", "valid", "format", "applicableVatRate", "reverseCharge", "errors"]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "ok": { "label": "OK", "format": "boolean" },
+          "valid": { "label": "Valid", "format": "boolean" },
+          "format": { "label": "Format", "format": "text" },
+          "applicableVatRate": { "label": "VAT %", "format": "number" },
+          "reverseCharge": { "label": "Reverse Charge", "format": "boolean" },
+          "errors": { "label": "Errors", "format": "array" }
+        }
+      }
+    }
+  }
+}

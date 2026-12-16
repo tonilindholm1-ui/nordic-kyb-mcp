@@ -1,0 +1,106 @@
+{
+  "name": "EUDR Pre-Flight Compliance & TRACES GeoJSON Check (Technical Pre-Flight Only)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## How it works\nRuns a technical pre-flight check against EUDR Annex I CN scope, (EU) 2025/1093 country risk tier, and WGS84 GeoJSON geometry using your input `geojson` (no hardcoded plot). Also checks basic coordinate bounds before calling Apify. Technical pre-flight only — not legal advice or official EU TRACES DDS submission.\n\n## Setup\n1. Create an **HTTP Header Auth** credential in n8n (`Authorization: Bearer YOUR_APIFY_TOKEN`).\n2. Attach it to **Run EUDR Pre-Flight (Apify)**.\n3. Supply `shipmentRowId`, `cnCode`, `countryCode`, and `geojson` per shipment.\n4. Note: Calls author's paid Apify Actor ($0.06/preflight + $0.00005 Actor start).",
+        "height": 300,
+        "width": 410,
+        "color": 3
+      },
+      "id": "sticky-overview-eudr",
+      "name": "Sticky Note - Overview & Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-220, 120]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger-eudr",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [\n  {\n    json: {\n      shipmentRowId: 'EUDR-2026-001',\n      cnCode: '151110',\n      countryCode: 'BR',\n      geojson: {\n        type: 'Feature',\n        geometry: {\n          type: 'Polygon',\n          coordinates: [[[-55.123456, -12.123456], [-55.120456, -12.123456], [-55.120456, -12.120456], [-55.123456, -12.120456], [-55.123456, -12.123456]]]\n        }\n      }\n    }\n  }\n];"
+      },
+      "id": "sample-shipment",
+      "name": "Shipment Input (CN + Country + GeoJSON)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map((item) => {\n  const d = item.json;\n  const coords = d.geojson?.geometry?.coordinates;\n  const flat = Array.isArray(coords) ? JSON.stringify(coords).match(/-?\\d+(?:\\.\\d+)?/g) || [] : [];\n  const hasCoords = flat.length >= 2;\n  const lon = hasCoords ? Number(flat[0]) : null;\n  const lat = hasCoords ? Number(flat[1]) : null;\n  const validWgs84 = lon !== null && lat !== null && lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90;\n  return {\n    json: {\n      ...d,\n      preCheckOk: Boolean(d.cnCode && d.countryCode && validWgs84)\n    }\n  };\n});"
+      },
+      "id": "geo-sanity-eudr",
+      "name": "Validate GeoJSON Input Bounds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~eudr-compliance-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"preflight\",\n  \"cnCode\": {{ JSON.stringify($json.cnCode) }},\n  \"countryCode\": {{ JSON.stringify($json.countryCode) }},\n  \"enterpriseSize\": \"MEDIUM_OR_LARGE\",\n  \"geojson\": {{ JSON.stringify($json.geojson) }}\n}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "apify-eudr-check",
+      "name": "Run EUDR Pre-Flight (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "eudr-id", "name": "shipmentRowId", "value": "={{ $('Validate GeoJSON Input Bounds').item.json.shipmentRowId }}", "type": "string" },
+            { "id": "eudr-tier", "name": "riskTier", "value": "={{ $json.countryRisk?.riskTier ?? 'NEEDS_REVIEW' }}", "type": "string" },
+            { "id": "eudr-geo", "name": "tracesReady", "value": "={{ $json.geojsonCheck?.tracesReady ?? false }}", "type": "boolean" },
+            { "id": "eudr-ts", "name": "checkedAt", "value": "={{ new Date().toISOString() }}", "type": "string" },
+            { "id": "eudr-note", "name": "disclaimer", "value": "Technical pre-flight only; not official EU TRACES DDS submission.", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "write-eudr-result",
+      "name": "Write Technical Pre-Flight Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1140, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Shipment Input (CN + Country + GeoJSON)", "type": "main", "index": 0 }]]
+    },
+    "Shipment Input (CN + Country + GeoJSON)": {
+      "main": [[{ "node": "Validate GeoJSON Input Bounds", "type": "main", "index": 0 }]]
+    },
+    "Validate GeoJSON Input Bounds": {
+      "main": [[{ "node": "Run EUDR Pre-Flight (Apify)", "type": "main", "index": 0 }]]
+    },
+    "Run EUDR Pre-Flight (Apify)": {
+      "main": [[{ "node": "Write Technical Pre-Flight Row", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false }
+}

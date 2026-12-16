@@ -1,0 +1,278 @@
+import { z } from "zod";
+import type { ExchangePerpFeed } from "../providers/exchanges.js";
+
+export const FundingSnapshotInputSchema = z.object({
+  symbol: z.string().min(2).max(20).describe("Crypto base ticker symbol (e.g. BTC, ETH, SOL, ARB, SUI).")
+});
+
+export const PositionRiskInputSchema = z.object({
+  symbol: z.string().min(2).max(20).describe("Crypto perpetual symbol (e.g. BTC, ETH, SOL)."),
+  side: z.enum(["LONG", "SHORT"]).describe("Position direction: LONG or SHORT."),
+  accountEquityUsd: z.number().positive().describe("Total trading account equity in USD."),
+  positionNotionalUsd: z.number().positive().describe("Proposed or open position notional size in USD."),
+  leverage: z.number().min(1).max(100).describe("Effective position leverage (e.g. 3, 5, 10)."),
+  entryPriceUsd: z.number().positive().optional().describe("Optional entry price USD (defaults to live median mark price)."),
+  stopLossPriceUsd: z.number().positive().optional().describe("Optional stop-loss price USD for exact 1% risk-cap check."),
+  maxAccountRiskPct: z.number().positive().max(25).optional().default(1.0).describe("Max allowed account risk % per trade (default 1.0%).")
+});
+
+export const PortfolioAuditInputSchema = z.object({
+  accountEquityUsd: z.number().positive().describe("Total crypto portfolio equity in USD."),
+  dailyDrawdownPct: z.number().min(-100).max(100).optional().default(0).describe("Current realized + unrealized daily PnL % (e.g. -2.1 or -3.2)."),
+  maxDailyDrawdownPct: z.number().negative().min(-50).optional().default(-3.0).describe("Hard daily drawdown kill-switch threshold % (default -3.0%)."),
+  positions: z
+    .array(
+      z.object({
+        symbol: z.string().min(2).max(20).describe("Crypto ticker (e.g. BTC, ETH, SOL)."),
+        side: z.enum(["LONG", "SHORT"]).describe("Position direction: LONG or SHORT."),
+        notionalUsd: z.number().positive().describe("Position notional value in USD."),
+        leverage: z.number().min(1).max(100).describe("Position leverage.")
+      })
+    )
+    .min(1)
+    .max(12)
+    .describe("Array of 1 to 12 open or proposed perpetual positions.")
+});
+
+export type CrowdingRegime =
+  | "EXTREME_LONG"
+  | "ELEVATED_LONG"
+  | "NEUTRAL"
+  | "ELEVATED_SHORT"
+  | "EXTREME_SHORT";
+
+export function median(nums: number[]): number {
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1]! + sorted[mid]!) / 2
+    : sorted[mid]!;
+}
+
+export function classifyCrowdingRegime(avg8hPct: number): CrowdingRegime {
+  if (avg8hPct >= 0.05) return "EXTREME_LONG";
+  if (avg8hPct >= 0.02) return "ELEVATED_LONG";
+  if (avg8hPct <= -0.05) return "EXTREME_SHORT";
+  if (avg8hPct <= -0.02) return "ELEVATED_SHORT";
+  return "NEUTRAL";
+}
+
+export function computeFundingAndOiSnapshot(symbol: string, feeds: ExchangePerpFeed[], cached: boolean) {
+  const prices = feeds.map((f) => f.markPriceUsd);
+  const fundings = feeds.map((f) => f.fundingRate8hPct);
+  const medianMarkPriceUsd = Math.round(median(prices) * 10000) / 10000;
+  const avgFunding8hPct =
+    Math.round((fundings.reduce((s, x) => s + x, 0) / fundings.length) * 10000) / 10000;
+  const annualizedFundingPct = Math.round(avgFunding8hPct * 3 * 365 * 100) / 100;
+  const minF = Math.min(...fundings);
+  const maxF = Math.max(...fundings);
+  const fundingSpreadBps = Math.round((maxF - minF) * 100 * 100) / 100;
+  const totalObservedOiUsd = feeds.reduce((s, f) => s + (f.openInterestUsd ?? 0), 0);
+
+  return {
+    ok: true as const,
+    available: true as const,
+    symbol,
+    median_mark_price_usd: medianMarkPriceUsd,
+    avg_funding_8h_pct: avgFunding8hPct,
+    annualized_funding_pct: annualizedFundingPct,
+    funding_spread_bps: fundingSpreadBps,
+    total_observed_oi_usd: totalObservedOiUsd,
+    crowding_regime: classifyCrowdingRegime(avgFunding8hPct),
+    sources_count: feeds.length,
+    data_sources: feeds,
+    cached,
+    checked_at: new Date().toISOString()
+  };
+}
+
+export function evaluatePositionLiquidationRisk(
+  input: z.infer<typeof PositionRiskInputSchema>,
+  snapshot: ReturnType<typeof computeFundingAndOiSnapshot>
+) {
+  const entryPrice = input.entryPriceUsd ?? snapshot.median_mark_price_usd;
+  const mmr = 0.005; // 0.5% conservative maintenance margin buffer
+  const marginFraction = Math.max(0.005, 1 / input.leverage - mmr);
+  const estLiqPrice =
+    input.side === "LONG"
+      ? Math.max(0, entryPrice * (1 - marginFraction))
+      : entryPrice * (1 + marginFraction);
+
+  const distToLiqPct =
+    Math.round((Math.abs(entryPrice - estLiqPrice) / entryPrice) * 10000) / 100;
+
+  let stopLossRiskPct: number | null = null;
+  if (input.stopLossPriceUsd) {
+    const movePct =
+      input.side === "LONG"
+        ? Math.max(0, (entryPrice - input.stopLossPriceUsd) / entryPrice)
+        : Math.max(0, (input.stopLossPriceUsd - entryPrice) / entryPrice);
+    const lossUsd = input.positionNotionalUsd * movePct;
+    stopLossRiskPct = Math.round((lossUsd / input.accountEquityUsd) * 10000) / 100;
+  }
+
+  // Funding cost (+) or yield (-) over 24h (3 intervals) & 7d
+  const signedFundingFactor = input.side === "LONG" ? 1 : -1;
+  const funding24hUsd =
+    Math.round(
+      input.positionNotionalUsd * (snapshot.avg_funding_8h_pct / 100) * 3 * signedFundingFactor * 100
+    ) / 100;
+  const funding7dUsd = Math.round(funding24hUsd * 7 * 100) / 100;
+
+  const warnings: string[] = [];
+  if (distToLiqPct < 8) warnings.push("TIGHT_LIQUIDATION_DISTANCE_LT_8PCT");
+  if (stopLossRiskPct !== null && stopLossRiskPct > input.maxAccountRiskPct) {
+    warnings.push("EXCEEDS_MAX_ACCOUNT_RISK_CAP");
+  }
+  if (!input.stopLossPriceUsd && input.positionNotionalUsd / input.accountEquityUsd > 2) {
+    warnings.push("NO_STOP_LOSS_WITH_HIGH_NOTIONAL");
+  }
+  if (
+    (input.side === "LONG" && snapshot.crowding_regime === "EXTREME_LONG") ||
+    (input.side === "SHORT" && snapshot.crowding_regime === "EXTREME_SHORT")
+  ) {
+    warnings.push("CROWDED_FUNDING_SIDE");
+  }
+
+  let verdict: "ALLOW" | "REDUCE_SIZE" | "BLOCK" = "ALLOW";
+  if (
+    (stopLossRiskPct !== null && stopLossRiskPct > input.maxAccountRiskPct * 1.5) ||
+    distToLiqPct < 4
+  ) {
+    verdict = "BLOCK";
+  } else if (warnings.length > 0) {
+    verdict = "REDUCE_SIZE";
+  }
+
+  const maxRiskUsd = input.accountEquityUsd * (input.maxAccountRiskPct / 100);
+  const stopMovePct = input.stopLossPriceUsd
+    ? Math.max(0.005, Math.abs(entryPrice - input.stopLossPriceUsd) / entryPrice)
+    : 0.02; // conservative 2% assumed stop if omitted
+  const maxSafeNotionalUsd = Math.round((maxRiskUsd / stopMovePct) * 100) / 100;
+
+  return {
+    ok: true as const,
+    available: true as const,
+    symbol: snapshot.symbol,
+    side: input.side,
+    risk_verdict: verdict,
+    entry_price_usd: entryPrice,
+    median_mark_price_usd: snapshot.median_mark_price_usd,
+    estimated_liquidation_price_usd: Math.round(estLiqPrice * 10000) / 10000,
+    distance_to_liquidation_pct: distToLiqPct,
+    stop_loss_account_risk_pct: stopLossRiskPct,
+    max_account_risk_pct: input.maxAccountRiskPct,
+    max_safe_notional_usd: maxSafeNotionalUsd,
+    funding_24h_usd: funding24hUsd,
+    funding_7d_usd: funding7dUsd,
+    crowding_regime: snapshot.crowding_regime,
+    warnings,
+    sources_count: snapshot.sources_count
+  };
+}
+
+function toHex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function auditPortfolioRiskShield(
+  input: z.infer<typeof PortfolioAuditInputSchema>,
+  snapshotsBySymbol: Map<string, ReturnType<typeof computeFundingAndOiSnapshot>>
+) {
+  let grossNotionalUsd = 0;
+  let signedNotionalUsd = 0;
+  let dailyFundingCostUsd = 0;
+  let majorLongUsd = 0;
+  let majorShortUsd = 0;
+
+  const evaluatedPositions = input.positions.map((p) => {
+    const sym = p.symbol.toUpperCase();
+    const snap = snapshotsBySymbol.get(sym)!;
+    const sign = p.side === "LONG" ? 1 : -1;
+    grossNotionalUsd += p.notionalUsd;
+    signedNotionalUsd += p.notionalUsd * sign;
+    const fund24h = p.notionalUsd * (snap.avg_funding_8h_pct / 100) * 3 * sign;
+    dailyFundingCostUsd += fund24h;
+    if (sym === "BTC" || sym === "ETH" || sym === "SOL") {
+      if (p.side === "LONG") majorLongUsd += p.notionalUsd;
+      else majorShortUsd += p.notionalUsd;
+    }
+    return {
+      symbol: sym,
+      side: p.side,
+      notional_usd: p.notionalUsd,
+      leverage: p.leverage,
+      mark_price_usd: snap.median_mark_price_usd,
+      avg_funding_8h_pct: snap.avg_funding_8h_pct,
+      crowding_regime: snap.crowding_regime,
+      est_daily_funding_usd: Math.round(fund24h * 100) / 100
+    };
+  });
+
+  const effectiveGrossLeverage =
+    Math.round((grossNotionalUsd / input.accountEquityUsd) * 100) / 100;
+  const netExposurePct =
+    Math.round((Math.abs(signedNotionalUsd) / input.accountEquityUsd) * 10000) / 100;
+  const sameSideMajorUsd = Math.max(majorLongUsd, majorShortUsd);
+  const correlationClusterPct =
+    grossNotionalUsd > 0 ? Math.round((sameSideMajorUsd / grossNotionalUsd) * 10000) / 100 : 0;
+
+  const shock5PctUsd = Math.round(Math.abs(signedNotionalUsd) * 0.05 * 100) / 100;
+  const shock10PctUsd = Math.round(Math.abs(signedNotionalUsd) * 0.1 * 100) / 100;
+  const killSwitchTriggered = input.dailyDrawdownPct <= input.maxDailyDrawdownPct;
+
+  const alerts: string[] = [];
+  if (killSwitchTriggered) alerts.push("DAILY_DRAWDOWN_KILL_SWITCH_TRIGGERED");
+  if (effectiveGrossLeverage > 5) alerts.push("HIGH_GROSS_LEVERAGE_GT_5X");
+  if (correlationClusterPct >= 75 && grossNotionalUsd > input.accountEquityUsd * 1.5) {
+    alerts.push("HIGH_CORRELATED_MAJORS_CONCENTRATION");
+  }
+  if (dailyFundingCostUsd > input.accountEquityUsd * 0.003) {
+    alerts.push("ELEVATED_DAILY_FUNDING_BLEED");
+  }
+
+  const shieldVerdict: "SAFE" | "CAUTION" | "CRITICAL_REDUCE" =
+    killSwitchTriggered || effectiveGrossLeverage > 8
+      ? "CRITICAL_REDUCE"
+      : alerts.length > 0
+        ? "CAUTION"
+        : "SAFE";
+
+  const checkedAt = new Date().toISOString();
+  const receiptDigest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      JSON.stringify({
+        shieldVerdict,
+        grossNotionalUsd,
+        effectiveGrossLeverage,
+        killSwitchTriggered,
+        checkedAt
+      })
+    )
+  );
+
+  return {
+    ok: true as const,
+    available: true as const,
+    shield_verdict: shieldVerdict,
+    daily_drawdown_kill_switch_triggered: killSwitchTriggered,
+    daily_drawdown_pct: input.dailyDrawdownPct,
+    max_daily_drawdown_pct: input.maxDailyDrawdownPct,
+    account_equity_usd: input.accountEquityUsd,
+    gross_notional_usd: Math.round(grossNotionalUsd * 100) / 100,
+    net_signed_notional_usd: Math.round(signedNotionalUsd * 100) / 100,
+    effective_gross_leverage: effectiveGrossLeverage,
+    net_directional_exposure_pct: netExposurePct,
+    correlated_majors_concentration_pct: correlationClusterPct,
+    estimated_daily_funding_usd: Math.round(dailyFundingCostUsd * 100) / 100,
+    stress_test_5pct_move_usd: shock5PctUsd,
+    stress_test_10pct_move_usd: shock10PctUsd,
+    alerts,
+    positions: evaluatedPositions,
+    receipt_sha256: toHex(receiptDigest),
+    checked_at: checkedAt
+  };
+}

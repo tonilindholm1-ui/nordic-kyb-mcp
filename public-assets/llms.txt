@@ -1,0 +1,39 @@
+# Nordic & Global Compliance MCP Suite — Deterministic Tools for AI Agents
+
+> Four production-ready Model Context Protocol (MCP) servers for B2B KYB, EU/APAC Peppol e-invoicing (live SML/SMP), EU Deforestation Regulation (EUDR 2026) pre-flight & TRACES GeoJSON validation, and EU VAT/payment rules. Distributed via Apify Store (fiat Pay-Per-Event + Standby MCP) and Cloudflare Workers (x402 USDC on Base Mainnet via Coinbase CDP).
+> Website: https://heimostudio.com | Support: support@heimostudio.com
+
+## MCP Servers
+
+- **global-peppol-einvoice-mcp** *(Global APAC + EU)*
+  - Apify Store: `https://apify.com/nordic-verify/global-peppol-einvoice-mcp`
+  - Apify Standby MCP: `https://nordic-verify--global-peppol-einvoice-mcp.apify.actor/mcp`
+  - Cloudflare Workers (x402 Base): `https://peppol.heimostudio.com/mcp`
+  - `check_peppol_coverage` ($0.00): Free country & ISO 6523 ICD check
+  - `lookup_peppol_participant` ($0.02): Live Peppol SML DNS NAPTR + SMP ServiceGroup XML lookup
+  - `validate_global_einvoice` ($0.04): Peppol BIS 3.0, PINT (MY/SG/AU-NZ/JP), XRechnung UBL & CII XML validator
+  - `get_einvoice_mandate_route` ($0.02): 2026-2027 EU/APAC/MEA e-invoicing mandate router
+
+- **eudr-compliance-mcp** *(Global EU 2023/1115 & 2025/1093)*
+  - Apify Store: `https://apify.com/nordic-verify/eudr-compliance-mcp`
+  - Apify Standby MCP: `https://nordic-verify--eudr-compliance-mcp.apify.actor/mcp`
+  - Cloudflare Workers (x402 Base): `https://eudr.heimostudio.com/mcp`
+  - `check_eudr_coverage` ($0.00): Free commodities, deadlines (30 Dec 2026 / 30 Jun 2027), and 4 ha rules
+  - `check_eudr_cn_scope` ($0.02): Annex I HS/CN tariff code scope check
+  - `get_eudr_country_risk` ($0.02): (EU) 2025/1093 country risk tier (LOW 1%, STANDARD 3%, HIGH 9%)
+  - `validate_eudr_geojson` ($0.04): EU TRACES WGS84 GeoJSON validator (6-decimal, self-intersection, 4 ha rule)
+  - `eudr_preflight_assessment` ($0.06): Combined CN + country risk + TRACES GeoJSON pre-flight verdict
+
+- **nordic-kyb-mcp** *(FI & NO)*
+  - Apify Store: `https://apify.com/nordic-verify/nordic-kyb-mcp`
+  - Apify Standby MCP: `https://nordic-verify--nordic-kyb-mcp.apify.actor/mcp`
+  - Cloudflare Workers (x402 Base): `https://kyb.heimostudio.com/mcp`
+
+- **nordic-vat-einvoice-mcp** *(EU-27 & NO)*
+  - Apify Store: `https://apify.com/nordic-verify/nordic-vat-einvoice-mcp`
+  - Apify Standby MCP: `https://nordic-verify--nordic-vat-einvoice-mcp.apify.actor/mcp`
+  - Cloudflare Workers (x402 Base): `https://vat.heimostudio.com/mcp`
+
+## Automation & Distribution
+- **n8n Templates:** `./templates/n8n/` (`nordic-b2b-lead-verify.json`, `global-peppol-einvoice-verify.json`, `eudr-preflight-check.json`)
+- **Source:** https://github.com/tonilindholm1-ui/nordic-kyb-mcp

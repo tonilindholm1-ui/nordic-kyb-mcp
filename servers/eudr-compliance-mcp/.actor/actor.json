@@ -1,0 +1,21 @@
+{
+  "actorSpecification": 1,
+  "name": "eudr-compliance-mcp",
+  "title": "EUDR Pre-Flight Compliance & TRACES GeoJSON Validator MCP",
+  "description": "EU Deforestation Regulation (EU 2023/1115 & 2025/1093) pre-flight compliance: Annex I HS/CN scope, country risk tier (Low/Standard/High), and EU TRACES WGS84 GeoJSON validator (4-hectare rule, self-intersection, 6-decimal precision).",
+  "version": "0.1",
+  "minMemoryMbytes": 128,
+  "maxMemoryMbytes": 512,
+  "usesStandbyMode": true,
+  "webServerMcpPath": "/mcp",
+  "webServerSchema": "./web_server_openapi.json",
+  "meta": {
+    "templateId": "ts-mcp-pay-per-event"
+  },
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
+}

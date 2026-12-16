@@ -1,0 +1,509 @@
+{
+  "name": "EU & Nordic Supplier Onboarding (Peppol + VAT + Brreg KYB, 6-Branch)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 1. Overview — EU & Nordic Supplier Onboarding (v2)\n**Who is this for:** Accounts Payable, Procurement, and ERP onboarding teams verifying EU/Nordic suppliers (`0192:<orgNr>`, Peppol + VAT + Brreg/PRH KYB) before master-data creation or invoicing.\n\n**How it works:**\n1. Accepts either a **Webhook** (`POST /supplier-onboarding`) or **Manual Trigger**.\n2. Enforces a per-supplier **Budget Guard** (`maxTotalUsd`, default `$0.12`).\n3. Verifies live Peppol SML/SMP registration (`nordic-verify~global-peppol-einvoice-mcp`, `$0.02`), optionally runs EU VAT/Payment check (`nordic-verify~nordic-vat-einvoice-mcp`, `$0.03`), and routes into **6 deterministic branches**.\n\nTry the free live Peppol check at https://peppol.heimostudio.com/",
+        "height": 420,
+        "width": 440,
+        "color": 3
+      },
+      "id": "sticky-3branch-overview",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-360, 40]
+    },
+    {
+      "parameters": {
+        "content": "## 2. 2-Min Setup & Budget Guard\n1. Create an **HTTP Header Auth** credential in n8n: `Authorization: Bearer <YOUR_APIFY_TOKEN>`.\n2. Attach it to all Apify HTTP Request nodes.\n3. Connect your **Google Sheets** and **Slack** OAuth2 credentials on the output nodes.\n4. **Budget Guard:** `maxTotalUsd` caps spend per supplier (`0.02005` Peppol + `0.03005` optional VAT + `0.08005` Brreg KYB). Outages/invalid inputs incur **$0.00**.",
+        "height": 340,
+        "width": 420,
+        "color": 4
+      },
+      "id": "sticky-setup-budget",
+      "name": "Sticky Note - Setup & Budget Guard",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [140, -140]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Live Verification Pipeline\n- **Peppol SML/SMP Lookup:** Live DNS NAPTR + SMP XML check (`BIS_BILLING_3_0`).\n- **Optional EU VAT/Payment Check:** Runs only when `wantVatCheck === true` and `vatNumber` is provided.\n- **Branch Decision & Switch Router:** Evaluates HTTP errors, transient outages (`RETRY_LATER`), missing profiles (`MANUAL_REVIEW`), auto-approved KYB, human approval, or Peppol-only readiness.",
+        "height": 340,
+        "width": 520,
+        "color": 6
+      },
+      "id": "sticky-live-pipeline",
+      "name": "Sticky Note - Live Verification Pipeline",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [640, -140]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Decision Routing & ERP / Alerts\n- **Branch 1 (`AUTO_VERIFY_REGISTRY`):** Calls Brreg/PRH KYB (`nordic-verify~nordic-kyb-mcp`), evaluates bankruptcy/liquidation risk, appends verified row to **Google Sheets**, and notifies **Finance in Slack**.\n- **Branch 2 (`HUMAN_APPROVAL_REQUIRED`):** Formats a 3-sentence approval prompt with exact cost (`$0.08`) for **Slack Approval**.\n- **Branch 3–6:** Logs Peppol-only suppliers to Sheets, escalates compliance/ops alerts to Slack, and marks outages `RETRY_LATER` (`5 min` backoff, `$0.00` charge).",
+        "height": 340,
+        "width": 620,
+        "color": 5
+      },
+      "id": "sticky-decision-routing",
+      "name": "Sticky Note - Decision Routing & ERP Alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1340, -280]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "supplier-onboarding",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [140, 240],
+      "webhookId": "supplier-onboarding-v2"
+    },
+    {
+      "parameters": {},
+      "id": "trigger-3branch",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [140, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json ?? {};\nconst payload = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\nconst maxTotalUsd = Number(payload.maxTotalUsd ?? 0.12);\n\nreturn [{\n  json: {\n    supplierRowId: String(payload.supplierRowId ?? 'SUP-NO-001'),\n    participantId: String(payload.participantId ?? '0192:923609016'),\n    vatNumber: payload.vatNumber ? String(payload.vatNumber) : '',\n    requiredProfile: String(payload.requiredProfile ?? 'BIS_BILLING_3_0'),\n    maxTotalUsd: Number.isFinite(maxTotalUsd) && maxTotalUsd > 0 ? maxTotalUsd : 0.12,\n    autoApproveRegistryCheck: Boolean(payload.autoApproveRegistryCheck ?? false),\n    wantRegistryCheck: payload.wantRegistryCheck !== false,\n    wantVatCheck: Boolean(payload.wantVatCheck ?? false),\n    requestedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "input-3branch",
+      "name": "Supplier Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [380, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~global-peppol-einvoice-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"lookup_participant\",\n  \"participantId\": {{ JSON.stringify($json.participantId) }},\n  \"requiredProfile\": {{ JSON.stringify($json.requiredProfile) }},\n  \"network\": \"production\"\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "peppol-step1",
+      "name": "Lookup Peppol SML/SMP (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [620, 320],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "vat-flag",
+              "leftValue": "={{ $('Supplier Input').first().json.wantVatCheck }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            },
+            {
+              "id": "vat-num",
+              "leftValue": "={{ $('Supplier Input').first().json.vatNumber }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-vat-check",
+      "name": "Check VAT Requested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [840, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~nordic-vat-einvoice-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"validate_eu_vat_and_rules\",\n  \"vatNumber\": {{ JSON.stringify($('Supplier Input').first().json.vatNumber) }}\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "vat-optional-step",
+      "name": "Optional EU VAT/Payment Check (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1060, 200],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const peppol = $('Lookup Peppol SML/SMP (Apify)').first().json ?? {};\nconst vatCheck = $input.first().json ?? null;\nreturn [{ json: { ...peppol, vatCheck } }];"
+      },
+      "id": "restore-peppol-ctx",
+      "name": "Merge Peppol & VAT Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1260, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Supplier Input').first().json;\nconst res = $input.first().json ?? {};\nconst vatSpend = src.wantVatCheck && src.vatNumber ? 0.03005 : 0;\nconst remainingUsd = Number((Number(src.maxTotalUsd ?? 0.12) - 0.02005 - vatSpend).toFixed(5));\nconst isHttpOrActorError = Boolean(res.error) || res.ok === false || !res.lookupStatus;\nconst isOutage = !isHttpOrActorError && (res.available === false || res.recommendedNextStep === 'RETRY_LATER');\nconst isUnverifiedOrUnsupported = !isHttpOrActorError && !isOutage && (\n  res.recommendedNextStep !== 'PROCEED' || res.registered !== true || res.profileSupported !== true\n);\nconst isNo = !isHttpOrActorError && !isOutage && !isUnverifiedOrUnsupported &&\n  String(res.icd || '') === '0192' && /^\\d{9}$/.test(String(res.identifier || ''));\n\nlet branch;\nif (isHttpOrActorError) {\n  branch = 'ERROR';\n} else if (isOutage) {\n  branch = 'RETRY_LATER';\n} else if (isUnverifiedOrUnsupported) {\n  branch = 'MANUAL_REVIEW';\n} else if (isNo && src.wantRegistryCheck) {\n  branch = (src.autoApproveRegistryCheck && remainingUsd >= 0.08005)\n    ? 'AUTO_VERIFY_REGISTRY'\n    : 'HUMAN_APPROVAL_REQUIRED';\n} else {\n  branch = 'READY_WITH_PEPPOL_ONLY';\n}\n\nreturn [{ json: {\n  supplierRowId: src.supplierRowId,\n  participantId: src.participantId,\n  companyId: res.identifier ?? null,\n  peppolStatus: res.lookupStatus ?? 'error',\n  recommendedNextStep: res.recommendedNextStep ?? null,\n  profileSupported: res.profileSupported === true,\n  vatCheck: res.vatCheck ?? null,\n  remainingUsd,\n  branch,\n  errorDetail: isHttpOrActorError ? (res.error?.message ?? res.error ?? 'Missing lookupStatus') : null,\n  humanApprovalSummary: (branch === 'HUMAN_APPROVAL_REQUIRED' || branch === 'AUTO_VERIFY_REGISTRY')\n    ? `Peppol SML/SMP confirmed Norwegian participant ${res.participantId}. Official Brreg legal registration status (active, bankruptcy, VAT) is not yet verified. Approve a separate $0.08 check on nordic-kyb-mcp to verify legal registration?`\n    : branch === 'MANUAL_REVIEW'\n      ? `Supplier ${src.participantId} requires manual review (registered=${String(res.registered)}, profileSupported=${String(res.profileSupported)}, nextStep=${String(res.recommendedNextStep)}).`\n      : branch === 'RETRY_LATER'\n        ? `Peppol SML/SMP temporarily unavailable for ${src.participantId}. Retry later ($0.00 charged).`\n        : branch === 'ERROR'\n          ? `Peppol lookup failed for ${src.participantId}.`\n          : 'Peppol check completed without Norwegian 0192 follow-up.'\n} }];"
+      },
+      "id": "decide-3branch",
+      "name": "Decide Onboarding Branch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1460, 320]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "AUTO_VERIFY_REGISTRY", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "AUTO_VERIFY_REGISTRY"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "HUMAN_APPROVAL_REQUIRED", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HUMAN_APPROVAL_REQUIRED"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "READY_WITH_PEPPOL_ONLY", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "READY_WITH_PEPPOL_ONLY"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "MANUAL_REVIEW", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MANUAL_REVIEW"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "RETRY_LATER", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETRY_LATER"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict" },
+                "conditions": [{ "leftValue": "={{ $json.branch }}", "rightValue": "ERROR", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ERROR"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "none" }
+      },
+      "id": "route-3branch",
+      "name": "Route 3 Approval Branches",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1680, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~nordic-kyb-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"verify_company\",\n  \"country\": \"NO\",\n  \"companyIds\": {{ JSON.stringify([$json.companyId]) }},\n  \"includePeppol\": false,\n  \"includeVies\": false\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "kyb-auto-branch",
+      "name": "Branch 1 - Auto Verify Brreg (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1940, 80],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const kyb = $input.first().json ?? {};\nconst ctx = $('Decide Onboarding Branch').first().json;\nif (kyb.error || kyb.ok === false || !kyb.companyId) {\n  return [{ json: { ...ctx, status: 'ERROR', errorDetail: kyb.error?.message ?? kyb.error ?? 'Brreg KYB verification failed' } }];\n}\nif (kyb.available === false) {\n  return [{ json: { ...ctx, status: 'RETRY_LATER', kyb } }];\n}\nconst hasRiskFlag = Boolean(kyb.bankruptcy || kyb.inLiquidation || kyb.forcedDissolution);\nreturn [{ json: {\n  ...ctx,\n  status: hasRiskFlag ? 'MANUAL_REVIEW_QUEUE' : 'READY_VERIFIED',\n  riskEvaluatedAt: new Date().toISOString(),\n  kyb\n} }];"
+      },
+      "id": "kyb-post-validate",
+      "name": "Branch 1 - Validate Brreg Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2180, 80]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Verified_Suppliers" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "supplierRowId": "={{ $json.supplierRowId }}",
+            "participantId": "={{ $json.participantId }}",
+            "companyId": "={{ $json.companyId }}",
+            "status": "={{ $json.status }}",
+            "peppolStatus": "={{ $json.peppolStatus }}",
+            "verifiedAt": "={{ $json.riskEvaluatedAt }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "b1-google-sheets",
+      "name": "Branch 1 - Google Sheets (Append Row)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2440, 20]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "name", "value": "#finance-onboarding" },
+        "text": "=Verified supplier *{{ $json.supplierRowId }}* (`{{ $json.participantId }}`, org `{{ $json.companyId }}`) -> status `{{ $json.status }}`.",
+        "otherOptions": {}
+      },
+      "id": "b1-slack-finance",
+      "name": "Branch 1 - Slack (Notify Finance)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2440, 140]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b2-st", "name": "status", "value": "AWAITING_HUMAN_APPROVAL", "type": "string" },
+            { "id": "b2-sum", "name": "humanApprovalSummary", "value": "={{ $json.humanApprovalSummary }}", "type": "string" },
+            { "id": "b2-cost", "name": "estimatedFollowupUsd", "value": 0.08005, "type": "number" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "human-branch",
+      "name": "Branch 2 - Format Human Approval Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1940, 220]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "name", "value": "#ap-approvals" },
+        "text": "=Approval needed for *{{ $json.supplierRowId }}* (`{{ $json.participantId }}`): {{ $json.humanApprovalSummary }} (Est. cost: ${{ $json.estimatedFollowupUsd }})",
+        "otherOptions": {}
+      },
+      "id": "b2-slack-approval",
+      "name": "Branch 2 - Slack Approval Request",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2180, 220]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b3-st", "name": "status", "value": "READY_WITH_PEPPOL_ONLY", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "skip-branch",
+      "name": "Branch 3 - Ready With Peppol Only",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1940, 340]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Peppol_Only_Suppliers" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "supplierRowId": "={{ $json.supplierRowId }}",
+            "participantId": "={{ $json.participantId }}",
+            "status": "={{ $json.status }}",
+            "peppolStatus": "={{ $json.peppolStatus }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "b3-google-sheets",
+      "name": "Branch 3 - Google Sheets (Append Peppol-Only)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2180, 340]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b4-st", "name": "status", "value": "MANUAL_REVIEW_QUEUE", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "manual-review-branch",
+      "name": "Branch 4 - Manual Review Queue",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1940, 460]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "name", "value": "#compliance-alerts" },
+        "text": "=Compliance review required for *{{ $json.supplierRowId }}* (`{{ $json.participantId }}`): {{ $json.humanApprovalSummary }}",
+        "otherOptions": {}
+      },
+      "id": "b4-slack-compliance",
+      "name": "Branch 4 - Slack Compliance Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2180, 460]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b5-st", "name": "status", "value": "RETRY_LATER", "type": "string" },
+            { "id": "b5-delay", "name": "retryAfterSeconds", "value": 300, "type": "number" },
+            { "id": "b5-policy", "name": "outageChargeUsd", "value": 0, "type": "number" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "retry-later-branch",
+      "name": "Branch 5 - Retry Later (5m / $0.00 Policy)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1940, 580]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b6-st", "name": "status", "value": "ERROR", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "error-branch",
+      "name": "Branch 6 - Lookup Error",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1940, 700]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "mode": "name", "value": "#ops-alerts" },
+        "text": "=Supplier onboarding error for *{{ $json.supplierRowId }}* (`{{ $json.participantId }}`): {{ $json.errorDetail }}",
+        "otherOptions": {}
+      },
+      "id": "b6-slack-ops",
+      "name": "Branch 6 - Slack Ops Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2180, 700]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": { "main": [[{ "node": "Supplier Input", "type": "main", "index": 0 }]] },
+    "Manual Trigger": { "main": [[{ "node": "Supplier Input", "type": "main", "index": 0 }]] },
+    "Supplier Input": { "main": [[{ "node": "Lookup Peppol SML/SMP (Apify)", "type": "main", "index": 0 }]] },
+    "Lookup Peppol SML/SMP (Apify)": { "main": [[{ "node": "Check VAT Requested?", "type": "main", "index": 0 }]] },
+    "Check VAT Requested?": {
+      "main": [
+        [{ "node": "Optional EU VAT/Payment Check (Apify)", "type": "main", "index": 0 }],
+        [{ "node": "Decide Onboarding Branch", "type": "main", "index": 0 }]
+      ]
+    },
+    "Optional EU VAT/Payment Check (Apify)": {
+      "main": [[{ "node": "Merge Peppol & VAT Context", "type": "main", "index": 0 }]]
+    },
+    "Merge Peppol & VAT Context": {
+      "main": [[{ "node": "Decide Onboarding Branch", "type": "main", "index": 0 }]]
+    },
+    "Decide Onboarding Branch": { "main": [[{ "node": "Route 3 Approval Branches", "type": "main", "index": 0 }]] },
+    "Route 3 Approval Branches": {
+      "main": [
+        [{ "node": "Branch 1 - Auto Verify Brreg (Apify)", "type": "main", "index": 0 }],
+        [{ "node": "Branch 2 - Format Human Approval Prompt", "type": "main", "index": 0 }],
+        [{ "node": "Branch 3 - Ready With Peppol Only", "type": "main", "index": 0 }],
+        [{ "node": "Branch 4 - Manual Review Queue", "type": "main", "index": 0 }],
+        [{ "node": "Branch 5 - Retry Later (5m / $0.00 Policy)", "type": "main", "index": 0 }],
+        [{ "node": "Branch 6 - Lookup Error", "type": "main", "index": 0 }]
+      ]
+    },
+    "Branch 1 - Auto Verify Brreg (Apify)": {
+      "main": [[{ "node": "Branch 1 - Validate Brreg Result", "type": "main", "index": 0 }]]
+    },
+    "Branch 1 - Validate Brreg Result": {
+      "main": [
+        [
+          { "node": "Branch 1 - Google Sheets (Append Row)", "type": "main", "index": 0 },
+          { "node": "Branch 1 - Slack (Notify Finance)", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Branch 2 - Format Human Approval Prompt": {
+      "main": [[{ "node": "Branch 2 - Slack Approval Request", "type": "main", "index": 0 }]]
+    },
+    "Branch 3 - Ready With Peppol Only": {
+      "main": [[{ "node": "Branch 3 - Google Sheets (Append Peppol-Only)", "type": "main", "index": 0 }]]
+    },
+    "Branch 4 - Manual Review Queue": {
+      "main": [[{ "node": "Branch 4 - Slack Compliance Alert", "type": "main", "index": 0 }]]
+    },
+    "Branch 6 - Lookup Error": {
+      "main": [[{ "node": "Branch 6 - Slack Ops Error Alert", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false }
+}

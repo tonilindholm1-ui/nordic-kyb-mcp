@@ -1,0 +1,9 @@
+name = "heimostudio-web"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+routes = [
+  { pattern = "heimostudio.com", custom_domain = true },
+  { pattern = "www.heimostudio.com", custom_domain = true }
+]

@@ -1,0 +1,153 @@
+{
+  "name": "FI Company Batch Resolver (Grouped Batch, Idempotency & Budget Cap)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## How it works\nFilters out leads that already have a valid Finnish Y-tunnus, groups the remaining rows into ONE batch request with a shared `maxBatchBudgetUsd` ($5.00 cap) and `idempotencyKey`, and separates unambiguously resolved rows from free `$0.00` exceptions (`needs_review`, `not_found`, `budget_exceeded`).\n\n## Setup\n1. Create an **HTTP Header Auth** credential (`Authorization: Bearer YOUR_APIFY_TOKEN`).\n2. Attach it to **Resolve Missing Y-tunnus Batch (PRH)**.\n3. Note: Charges $0.05 per unique resolved company (+ $0.00005 Apify Actor start); exceptions cost $0.00.",
+        "height": 290,
+        "width": 410,
+        "color": 3
+      },
+      "id": "sticky-overview-fi-batch",
+      "name": "Sticky Note - Overview & Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-200, 120]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger-1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inputRows = [\n  { clientId: 'client-fi-demo', rowId: 'row-1', name: 'Reaktor Group Oy', city: 'Helsinki', businessId: '' },\n  { clientId: 'client-fi-demo', rowId: 'row-2', name: 'K-Market Kallio', city: 'Helsinki', domain: 'k-ruoka.fi', businessId: '' },\n  { clientId: 'client-fi-demo', rowId: 'row-3', name: 'Konecranes Oyj', city: 'Hyvinkaa', businessId: '0942718-2' }\n];\nreturn inputRows.map((r) => ({ json: r }));"
+      },
+      "id": "input-row-2",
+      "name": "Sample Lead Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const all = $input.all().map((i) => i.json);\nconst missing = [];\nconst skipped = [];\nfor (const r of all) {\n  if (String(r.businessId || r.ytunnus || '').trim()) {\n    skipped.push({ rowId: r.rowId, resolutionStatus: 'already_resolved', businessId: r.businessId || r.ytunnus, billingStatus: 'skipped_already_has_id' });\n  } else {\n    missing.push({ rowId: r.rowId, name: r.name, city: r.city, domain: r.domain });\n  }\n}\nif (missing.length === 0) {\n  return skipped.map((s) => ({ json: s }));\n}\nconst clientId = String(all[0]?.clientId || 'client-fi-demo');\nconst batchId = `n8n-batch-${$execution.id || Date.now()}`;\nreturn [{\n  json: {\n    clientId,\n    batchId,\n    maxBatchBudgetUsd: 5.0,\n    rows: missing,\n    skippedRows: skipped\n  }\n}];"
+      },
+      "id": "group-missing-3",
+      "name": "Group Rows Missing Y-tunnus",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/nordic-verify~nordic-kyb-mcp/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"resolve_fi_company_batch\",\n  \"clientId\": {{ JSON.stringify($json.clientId) }},\n  \"batchId\": {{ JSON.stringify($json.batchId) }},\n  \"maxBatchBudgetUsd\": {{ Number($json.maxBatchBudgetUsd ?? 5.0) }},\n  \"rows\": {{ JSON.stringify($json.rows) }}\n}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "resolve-fi-batch-4",
+      "name": "Resolve Missing Y-tunnus Batch (PRH)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [940, 300],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "is-resolved",
+              "leftValue": "={{ $json.resolutionStatus === 'resolved' || $json.resolutionStatus === 'resolved_duplicate_entity' }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "route-resolution-5",
+      "name": "Resolved vs Exception / Unprocessed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1180, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "crm-row-id", "name": "rowId", "value": "={{ $json.rowId }}", "type": "string" },
+            { "id": "crm-name", "name": "officialName", "value": "={{ $json.officialName }}", "type": "string" },
+            { "id": "crm-bid", "name": "businessId", "value": "={{ $json.businessId }}", "type": "string" },
+            { "id": "crm-st", "name": "registryStatus", "value": "={{ $json.registryStatus }}", "type": "string" },
+            { "id": "crm-ref", "name": "sourceRef", "value": "={{ $json.sourceRef }}", "type": "string" },
+            { "id": "crm-ts", "name": "checkedAt", "value": "={{ $json.checkedAt }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "crm-upsert-6",
+      "name": "Format Whitelisted CRM Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1440, 180]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "exc-row-id", "name": "rowId", "value": "={{ $json.rowId ?? 'batch-error' }}", "type": "string" },
+            { "id": "exc-st", "name": "resolutionStatus", "value": "={{ $json.resolutionStatus ?? 'charge_or_upstream_error' }}", "type": "string" },
+            { "id": "exc-rsn", "name": "reason", "value": "={{ $json.reason ?? $json.error?.message ?? 'Needs manual review or retry' }}", "type": "string" },
+            { "id": "exc-ts", "name": "checkedAt", "value": "={{ $json.checkedAt ?? new Date().toISOString() }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "free-exception-queue-7",
+      "name": "Format Exception / Unprocessed Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1440, 420]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Sample Lead Rows", "type": "main", "index": 0 }]]
+    },
+    "Sample Lead Rows": {
+      "main": [[{ "node": "Group Rows Missing Y-tunnus", "type": "main", "index": 0 }]]
+    },
+    "Group Rows Missing Y-tunnus": {
+      "main": [[{ "node": "Resolve Missing Y-tunnus Batch (PRH)", "type": "main", "index": 0 }]]
+    },
+    "Resolve Missing Y-tunnus Batch (PRH)": {
+      "main": [[{ "node": "Resolved vs Exception / Unprocessed", "type": "main", "index": 0 }]]
+    },
+    "Resolved vs Exception / Unprocessed": {
+      "main": [
+        [{ "node": "Format Whitelisted CRM Output", "type": "main", "index": 0 }],
+        [{ "node": "Format Exception / Unprocessed Row", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "meta": { "templateCredsSetupCompleted": false }
+}

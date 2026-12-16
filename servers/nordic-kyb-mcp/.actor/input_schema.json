@@ -1,0 +1,127 @@
+{
+  "title": "Nordic KYB, Due Diligence & Public Tender Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string",
+      "enum": [
+        "verify_company",
+        "full_due_diligence",
+        "get_financials",
+        "search_companies",
+        "search_tenders",
+        "resolve_fi_company_batch"
+      ],
+      "default": "verify_company",
+      "description": "Select KYB verification, one-call full due diligence, financial statements, company search, public tender search, or FI company batch resolution (name/city -> Y-tunnus)."
+    },
+    "country": {
+      "title": "Company Country",
+      "type": "string",
+      "enum": ["FI", "NO"],
+      "default": "FI",
+      "description": "Country for company lookup or search (FI or NO)."
+    },
+    "companyIds": {
+      "title": "Company IDs",
+      "type": "array",
+      "editor": "stringList",
+      "prefill": ["0112038-9"],
+      "description": "List of Finnish Y-tunnus (e.g. 0112038-9) or Norwegian org.nr (923609016)."
+    },
+    "searchQuery": {
+      "title": "Company Name Query",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Company name to search when action is search_companies (e.g. Reaktor or Equinor)."
+    },
+    "location": {
+      "title": "City / Municipality",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Optional city filter when action is search_companies (e.g. Helsinki or Oslo)."
+    },
+    "businessLine": {
+      "title": "Industry NACE/TOL Code",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Optional industry code filter when action is search_companies (e.g. 62100)."
+    },
+    "countries": {
+      "title": "Tender Countries",
+      "type": "array",
+      "editor": "stringList",
+      "default": ["FI", "NO"],
+      "description": "Nordic countries for tender search: FI, NO, SE, DK, IS."
+    },
+    "keyword": {
+      "title": "Tender Keyword",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Optional keyword for public procurement search."
+    },
+    "cpvPrefix": {
+      "title": "CPV Code Prefix",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Optional CPV prefix (e.g. 45 for construction, 72 for IT)."
+    },
+    "limit": {
+      "title": "Max Results",
+      "type": "integer",
+      "editor": "number",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 25,
+      "description": "Maximum number of company matches or public procurement notices to return (1-25)."
+    },
+    "clientId": {
+      "title": "Client ID (Tenant Isolation)",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Client/tenant identifier for resolve_fi_company_batch isolation and per-entity deduplication."
+    },
+    "datasetId": {
+      "title": "Apify Dataset ID (FI Batch)",
+      "type": "string",
+      "editor": "textfield",
+      "description": "Optional Apify datasetId (e.g. Google Maps Scraper output) to resolve up to 500 Finnish companies."
+    },
+    "rows": {
+      "title": "Company Rows (FI Batch)",
+      "type": "array",
+      "editor": "json",
+      "description": "Optional JSON array of input rows ({ rowId, name, city, domain, businessId }) for resolve_fi_company_batch."
+    },
+    "csvText": {
+      "title": "CSV Input (FI Batch)",
+      "type": "string",
+      "editor": "textarea",
+      "description": "Optional CSV text with header row (name, city, domain, businessId) for resolve_fi_company_batch."
+    },
+    "maxBatchBudgetUsd": {
+      "title": "Max Batch Budget (USD)",
+      "type": "number",
+      "editor": "number",
+      "minimum": 0,
+      "description": "Optional hard USD budget cap for resolve_fi_company_batch."
+    },
+    "previewOnly": {
+      "title": "Preview Only ($0.00)",
+      "type": "boolean",
+      "default": false,
+      "description": "When true, resolve_fi_company_batch runs in free preview mode without charging."
+    },
+    "previewLimit": {
+      "title": "Preview Row Limit",
+      "type": "integer",
+      "editor": "number",
+      "default": 5,
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Maximum rows to process in previewOnly mode (1-10)."
+    }
+  }
+}

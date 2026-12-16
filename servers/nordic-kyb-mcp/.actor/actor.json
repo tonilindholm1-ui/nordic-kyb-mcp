@@ -1,0 +1,21 @@
+{
+  "actorSpecification": 1,
+  "name": "nordic-kyb-mcp",
+  "title": "Nordic KYB, Compliance, Financials & Public Tender MCP",
+  "description": "Deterministic KYB verification (PRH YTJ, Brreg), company search, official financial statements (PRH XBRL, Brreg Regnskap), EU VIES, Peppol e-invoicing readiness, and Nordic public tenders (EU TED + Hilma) for AI agents.",
+  "version": "0.1",
+  "minMemoryMbytes": 128,
+  "maxMemoryMbytes": 512,
+  "usesStandbyMode": true,
+  "webServerMcpPath": "/mcp",
+  "webServerSchema": "./web_server_openapi.json",
+  "meta": {
+    "templateId": "ts-mcp-pay-per-event"
+  },
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
+}
