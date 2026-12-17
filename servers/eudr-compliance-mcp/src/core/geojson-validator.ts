@@ -223,47 +223,57 @@ export function validateEudrGeoJson(
     }
   };
 
+  const validateRing = (
+    ring: unknown,
+    ringIndex: number,
+    featureIndex: number,
+    ctx: string
+  ): Pos[] | null => {
+    const ringLabel = ringIndex === 0 ? "outer ring" : `hole ring ${ringIndex}`;
+    const ringField = `geometry.coordinates[${ringIndex}]`;
+    if (!Array.isArray(ring) || ring.length < 4) {
+      pushIssue(featureIndex, ringField, "TOO_FEW_VERTICES", `${ctx}: ${ringLabel} must have at least 4 positions.`);
+      return null;
+    }
+    if (vertexCount + ring.length > MAX_GEOJSON_VERTICES) {
+      pushIssue(featureIndex, "geometry.coordinates", "TOO_MANY_VERTICES", `Total vertices exceed max ${MAX_GEOJSON_VERTICES}.`);
+      return null;
+    }
+    const typedRing: Pos[] = [];
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (!isPos(p)) {
+        pushIssue(featureIndex, `${ringField}[${i}]`, "INVALID_COORDINATE", `${ctx}: invalid coordinate in ${ringLabel} at index ${i}.`);
+        return null;
+      }
+      checkCoord(p, featureIndex, `${ringField}[${i}]`, `${ctx}[ring ${ringIndex}][${i}]`);
+      typedRing.push([p[0], p[1]]);
+    }
+    const first = typedRing[0]!;
+    const last = typedRing[typedRing.length - 1]!;
+    if (first[0] !== last[0] || first[1] !== last[1]) {
+      pushIssue(featureIndex, ringField, "UNCLOSED_RING", `${ctx}: Polygon ${ringLabel} is not closed (first and last coordinate must match).`);
+    }
+    if (hasSelfIntersection(typedRing)) {
+      pushIssue(featureIndex, ringField, "SELF_INTERSECTION", `${ctx}: Polygon ${ringLabel} has self-intersecting edges (rejected by EU TRACES).`);
+    }
+    return typedRing;
+  };
+
   const validatePolygonRings = (rings: unknown[], featureIndex: number, ctx: string) => {
     if (!Array.isArray(rings) || rings.length === 0) {
       pushIssue(featureIndex, "geometry.coordinates", "MISSING_RING", `${ctx}: Polygon must have at least an outer ring.`);
       return;
     }
-    const outer = rings[0];
-    if (!Array.isArray(outer) || outer.length < 4) {
-      pushIssue(featureIndex, "geometry.coordinates[0]", "TOO_FEW_VERTICES", `${ctx}: outer ring must have at least 4 positions.`);
-      return;
-    }
-    if (vertexCount + outer.length > MAX_GEOJSON_VERTICES) {
-      pushIssue(featureIndex, "geometry.coordinates", "TOO_MANY_VERTICES", `Total vertices exceed max ${MAX_GEOJSON_VERTICES}.`);
-      return;
-    }
-    const typedOuter: Pos[] = [];
-    for (let i = 0; i < outer.length; i++) {
-      const p = outer[i];
-      if (!isPos(p)) {
-        pushIssue(featureIndex, `geometry.coordinates[0][${i}]`, "INVALID_COORDINATE", `${ctx}: invalid coordinate at index ${i}.`);
-        return;
-      }
-      checkCoord(p, featureIndex, `geometry.coordinates[0][${i}]`, `${ctx}[${i}]`);
-      typedOuter.push([p[0], p[1]]);
-    }
-    const first = typedOuter[0]!;
-    const last = typedOuter[typedOuter.length - 1]!;
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      pushIssue(featureIndex, "geometry.coordinates[0]", "UNCLOSED_RING", `${ctx}: Polygon outer ring is not closed (first and last coordinate must match).`);
-    }
-    if (hasSelfIntersection(typedOuter)) {
-      pushIssue(featureIndex, "geometry.coordinates[0]", "SELF_INTERSECTION", `${ctx}: Polygon outer ring has self-intersecting edges (rejected by EU TRACES).`);
-    }
+    const typedOuter = validateRing(rings[0], 0, featureIndex, ctx);
+    if (!typedOuter) return;
+
     let area = ringAreaSqMeters(typedOuter);
     for (let h = 1; h < rings.length; h++) {
-      const hole = rings[h];
-      if (!Array.isArray(hole) || hole.length < 4) continue;
-      const typedHole: Pos[] = [];
-      for (const p of hole) {
-        if (isPos(p)) typedHole.push([p[0], p[1]]);
+      const typedHole = validateRing(rings[h], h, featureIndex, ctx);
+      if (typedHole) {
+        area -= ringAreaSqMeters(typedHole);
       }
-      if (typedHole.length >= 4) area -= ringAreaSqMeters(typedHole);
     }
     totalAreaM2 += Math.max(0, area);
   };

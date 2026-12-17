@@ -16,7 +16,12 @@ export const EVENT_TYPES = Object.freeze([
   "internal_transfer"
 ]);
 
-export const EVENT_TYPE_SET = new Set(EVENT_TYPES);
+export const EXTENDED_EVENT_TYPES = Object.freeze([
+  ...EVENT_TYPES,
+  "unmatched_inflow"
+]);
+
+export const EVENT_TYPE_SET = new Set(EXTENDED_EVENT_TYPES);
 
 export const REQUIRED_EVENT_FIELDS = Object.freeze([
   "order_id",
@@ -201,6 +206,9 @@ export function computeLedgerSummary(events = []) {
   let platformPayoutsUsd = 0;
   let internalTransfersEur = 0;
   let internalTransfersUsd = 0;
+  let unmatchedInflowEur = 0;
+  let unmatchedInflowUsd = 0;
+  let unmatchedInflowCount = 0;
   let settledPayments = 0;
   let preSettlementTelemetryCount = 0;
 
@@ -283,6 +291,13 @@ export function computeLedgerSummary(events = []) {
         internalTransfersUsd += usd;
         break;
       }
+      case "unmatched_inflow": {
+        // Excluded from grossExternalSalesUsd until reconciled to a matched order
+        unmatchedInflowEur += ev.eur_value;
+        unmatchedInflowUsd += usd;
+        unmatchedInflowCount += 1;
+        break;
+      }
       default:
         break;
     }
@@ -317,6 +332,9 @@ export function computeLedgerSummary(events = []) {
     platformPayoutsEur: roundMoney(platformPayoutsEur),
     platformPayoutsUsd: roundMoney(platformPayoutsUsd),
     internalTransfersEur: roundMoney(internalTransfersEur),
-    internalTransfersUsd: roundMoney(internalTransfersUsd)
+    internalTransfersUsd: roundMoney(internalTransfersUsd),
+    unmatchedInflowCount,
+    unmatchedInflowEur: roundMoney(unmatchedInflowEur),
+    unmatchedInflowUsd: roundMoney(unmatchedInflowUsd)
   };
 }

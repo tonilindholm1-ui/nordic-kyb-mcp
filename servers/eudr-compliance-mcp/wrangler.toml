@@ -9,6 +9,8 @@ routes = [
 ]
 
 [vars]
+POLICY_VERSION = "2026-12-17-a2a-v2"
+BUILD_SHA = "129dfbb"
 X402_ENABLED = "true"
 X402_NETWORK = "base"
 X402_FACILITATOR_URL = "https://facilitator.payai.network"
@@ -21,3 +23,8 @@ head_sampling_rate = 1
 [[kv_namespaces]]
 binding = "METRICS_KV"
 id = "f71e783883bf420bbf5620eb22895bf9"
+
+[[d1_databases]]
+binding = "COMMERCE_DB"
+database_name = "heimo-commerce-db"
+database_id = "5fc195ce-9d47-4e01-9c9c-1fa24528323b"

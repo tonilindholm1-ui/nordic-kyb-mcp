@@ -1,13 +1,12 @@
 import {
-  buildBazaarExtension,
-  buildPaymentResponseHeaders,
-  buildX402Requirement,
+  buildAgentCardManifest,
   CloudflareKvCache,
   ConsoleJsonTelemetry,
-  create402Response,
-  createFacilitatorSettler,
-  createFacilitatorVerifier,
-  extractX402Header,
+  type D1DatabaseLike,
+  D1OrderReceiptStore,
+  D1ReliabilityIndexStore,
+  D1SettlementMetricsStore,
+  handleMcpJsonRpcRoute,
   handleX402GatewayRoute,
   isValidRecipientAddress,
   type KvNamespaceLike,
@@ -18,58 +17,29 @@ import {
   type SettlementMetricsStore,
   type TelemetrySink,
   toCaip2Network,
+  toGatewayToolSpecs,
   X402_CORS_HEADERS,
   type X402Config,
-  type X402GatewayServiceMeta,
   type X402GatewayToolSpec,
   type X402Settler,
   type X402Verifier
 } from "@jarvis-marketplace/mcp-kit";
 import { type FiInputRow, resolveFiCompanyBatch } from "./core/fi-entity-resolver.js";
+import {
+  NORDIC_KYB_CANONICAL_TOOLS,
+  NORDIC_KYB_SERVICE_META,
+  NORDIC_KYB_SERVICE_VERSION
+} from "./core/tool-specs.js";
 import { executeTool, NORDIC_KYB_TOOLS } from "./mcp/server.js";
 import type { ProviderContext } from "./providers/types.js";
 import { KYB_FREE_TOOL_HTML } from "./web-ui.js";
 
-export const SERVICE_VERSION = "0.4.1";
+export const SERVICE_VERSION = NORDIC_KYB_SERVICE_VERSION;
 
-const SERVICE_META: X402GatewayServiceMeta = {
-  serviceId: "nordic-kyb-mcp",
-  serviceName: "Nordic KYB, Financials & Public Tender MCP",
-  version: SERVICE_VERSION,
-  provider: "Heimo Studio (Nordic Verify)",
-  description:
-    "Deterministic KYB verification (PRH YTJ, Brreg), official financial statements (PRH XBRL, Brreg Regnskap), EU VIES, Peppol e-invoicing readiness, and Nordic public tenders (EU TED + Hilma).",
-  tags: ["kyb", "nordic", "finland", "norway", "financials", "tenders", "mcp", "x402"],
-  apifyUrl: "https://apify.com/nordic-verify/nordic-kyb-mcp"
-};
-
-const TOOL_EXAMPLES: Record<string, Record<string, unknown>> = {
-  check_nordic_coverage: { country: "FI" },
-  search_nordic_companies: { country: "FI", name: "Reaktor", limit: 5 },
-  verify_nordic_company: { country: "FI", companyId: "0112038-9" },
-  get_nordic_financials: { country: "NO", companyId: "923609016" },
-  full_due_diligence: { country: "NO", companyId: "923609016" },
-  search_nordic_tenders: { countries: ["FI", "NO"], keyword: "cloud", limit: 5 },
-  resolve_fi_company_batch: {
-    clientId: "demo-client",
-    rows: [{ rowId: "r1", name: "Reaktor Group Oy", city: "Helsinki" }]
-  },
-  eu_supplier_onboarding_audit: {
-    country: "FI",
-    companyId: "0112038-9",
-    iban: "FI2112345600000785",
-    includeFinancials: true
-  }
-};
+const SERVICE_META = NORDIC_KYB_SERVICE_META;
 
 function getGatewayTools(): X402GatewayToolSpec[] {
-  return NORDIC_KYB_TOOLS.map((t) => ({
-    name: t.name,
-    description: t.description,
-    priceUsd: t.priceUsd,
-    jsonSchema: t.jsonSchema as Record<string, unknown>,
-    exampleInput: TOOL_EXAMPLES[t.name] ?? {}
-  }));
+  return toGatewayToolSpecs(NORDIC_KYB_CANONICAL_TOOLS);
 }
 
 export interface WorkerEnv {
@@ -86,6 +56,9 @@ export interface WorkerEnv {
   CDP_API_KEY_SECRET?: string;
   HILMA_API_KEY?: string;
   AUDIT_SIGNING_SECRET?: string;
+  COMMERCE_DB?: D1DatabaseLike;
+  BUILD_SHA?: string;
+  POLICY_VERSION?: string;
 }
 
 export interface WorkerDeps {
@@ -136,10 +109,19 @@ export async function handleWorkerRequest(
   const telemetry = deps.telemetry ?? new ConsoleJsonTelemetry();
   const metricsStore =
     deps.metricsStore ??
-    (env.METRICS_KV ? new KvSettlementMetricsStore(env.METRICS_KV, SERVICE_META.serviceId) : undefined);
-  const reliabilityIndex = env.METRICS_KV ? new KvReliabilityIndexStore(env.METRICS_KV) : undefined;
+    (env.COMMERCE_DB
+      ? new D1SettlementMetricsStore(env.COMMERCE_DB, SERVICE_META.serviceId)
+      : env.METRICS_KV
+        ? new KvSettlementMetricsStore(env.METRICS_KV, SERVICE_META.serviceId)
+        : undefined);
+  const reliabilityIndex = env.COMMERCE_DB
+    ? new D1ReliabilityIndexStore(env.COMMERCE_DB)
+    : env.METRICS_KV
+      ? new KvReliabilityIndexStore(env.METRICS_KV)
+      : undefined;
+  const orderStore = env.COMMERCE_DB ? new D1OrderReceiptStore(env.COMMERCE_DB) : undefined;
 
-  const gatewayRes = await handleX402GatewayRoute(request, {
+  const gatewayOpts = {
     meta: SERVICE_META,
     config: x402Config,
     tools: gatewayTools,
@@ -149,9 +131,10 @@ export async function handleWorkerRequest(
     telemetry,
     metricsStore,
     metricsAdminToken: env.METRICS_ADMIN_TOKEN,
-    b2bAuth: { kv: env.METRICS_KV, envKeysCsv: env.B2B_API_KEYS },
+    b2bAuth: { kv: env.METRICS_KV, envKeysCsv: env.B2B_API_KEYS, d1: env.COMMERCE_DB },
     reliabilityIndex,
-    executeTool: async (toolName, args, paymentChannel) => {
+    orderStore,
+    executeTool: async (toolName: string, args: Record<string, unknown>, paymentChannel: "free" | "x402" | "b2b_api_key" | "disabled_dev") => {
       const ctx: ProviderContext = {
         cache: env.CACHE_KV ? new CloudflareKvCache(env.CACHE_KV) : fallbackCache,
         fetchImpl: deps.fetchImpl,
@@ -163,7 +146,20 @@ export async function handleWorkerRequest(
         signingSecret: env.AUDIT_SIGNING_SECRET
       });
     }
-  });
+  };
+
+  if (request.method === "GET" && url.pathname === "/.well-known/agent-card.json") {
+    return jsonResponse(
+      {
+        ...buildAgentCardManifest(url.origin, SERVICE_META, x402Config, gatewayTools),
+        iconUrl: SERVICE_META.iconUrl
+      },
+      200,
+      { "Cache-Control": "public, max-age=300" }
+    );
+  }
+
+  const gatewayRes = await handleX402GatewayRoute(request, gatewayOpts);
   if (gatewayRes) return gatewayRes;
 
   if (request.method === "GET" && url.pathname === "/preview") {
@@ -242,6 +238,8 @@ export async function handleWorkerRequest(
       status: "ok",
       service: "nordic-kyb-mcp",
       version: SERVICE_VERSION,
+      build_sha: env.BUILD_SHA ?? "dev",
+      policy_version: env.POLICY_VERSION ?? "2026-stage-a",
       payment: {
         protocol: "x402",
         x402Version: 2,
@@ -265,6 +263,7 @@ export async function handleWorkerRequest(
     return jsonResponse({
       name: "nordic-kyb-mcp",
       version: SERVICE_VERSION,
+      iconUrl: SERVICE_META.iconUrl,
       transport: "streamable-http",
       endpoint: `${url.origin}/mcp`,
       payment: {
@@ -280,187 +279,8 @@ export async function handleWorkerRequest(
     });
   }
 
-  if (request.method === "POST" && url.pathname === "/mcp") {
-    let rpc: JsonRpcRequest;
-    try {
-      rpc = (await request.json()) as JsonRpcRequest;
-    } catch {
-      return jsonResponse(
-        { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid JSON" } },
-        400
-      );
-    }
-
-    const id = rpc.id ?? null;
-
-    if (rpc.method === "initialize") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: "2025-03-26",
-          capabilities: { tools: {} },
-          serverInfo: { name: "nordic-kyb-mcp", version: SERVICE_VERSION }
-        }
-      });
-    }
-
-    if (rpc.method === "ping") {
-      return jsonResponse({ jsonrpc: "2.0", id, result: {} });
-    }
-
-    if (rpc.method === "notifications/initialized") {
-      return new Response(null, { status: 202 });
-    }
-
-    if (rpc.method === "tools/list") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          tools: NORDIC_KYB_TOOLS.map((t) => {
-            const annotations = (t as { annotations?: Record<string, unknown> }).annotations;
-            return {
-              name: t.name,
-              description: t.description,
-              inputSchema: t.jsonSchema,
-              ...(annotations ? { annotations } : {})
-            };
-          })
-        }
-      });
-    }
-
-    if (rpc.method === "tools/call") {
-      const toolName = String(rpc.params?.name ?? "");
-      const toolArgs = rpc.params?.arguments ?? {};
-      const toolEntry = NORDIC_KYB_TOOLS.find((t) => t.name === toolName);
-      const telemetry = deps.telemetry ?? new ConsoleJsonTelemetry();
-
-      let paymentChannel: "free" | "x402" | "disabled_dev" =
-        !toolEntry || toolEntry.priceUsd === 0 ? "free" : "disabled_dev";
-      let paymentHeader: string | null = null;
-      let requirement: ReturnType<typeof buildX402Requirement> | null = null;
-
-      if (toolEntry && toolEntry.priceUsd > 0 && x402Config.enabled) {
-        if (!isValidRecipientAddress(x402Config.recipientAddress)) {
-          return jsonResponse(
-            {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32002, message: "x402 recipientAddress is not configured (zero address)" }
-            },
-            503
-          );
-        }
-        const bazaar = buildBazaarExtension({
-          inputSchema: toolEntry.jsonSchema as Record<string, unknown>,
-          exampleInput: TOOL_EXAMPLES[toolEntry.name] ?? {}
-        });
-        const challengeOpts = {
-          resourceUrl: url.toString(),
-          description: toolEntry.description,
-          serviceName: SERVICE_META.serviceName,
-          tags: SERVICE_META.tags,
-          bazaar
-        };
-        requirement = buildX402Requirement({
-          config: x402Config,
-          priceUsd: toolEntry.priceUsd,
-          resource: url.toString(),
-          description: `Execute ${toolEntry.name}`
-        });
-        paymentHeader = extractX402Header(request.headers);
-        if (!paymentHeader) {
-          return create402Response(requirement, undefined, challengeOpts);
-        }
-        const verifier =
-          deps.verifier ?? createFacilitatorVerifier(x402Config, deps.fetchImpl);
-        const verification = await verifier(paymentHeader, requirement);
-        if (!verification.valid) {
-          return create402Response(requirement, verification.reason, challengeOpts);
-        }
-        paymentChannel = "x402";
-      }
-
-      const ctx: ProviderContext = {
-        cache: env.CACHE_KV ? new CloudflareKvCache(env.CACHE_KV) : fallbackCache,
-        fetchImpl: deps.fetchImpl,
-        hilmaApiKey: env.HILMA_API_KEY
-      };
-      // Execute tool; record paid telemetry only after settlement succeeds when x402 is active.
-      const result = await executeTool(toolName, toolArgs, ctx, {
-        telemetry: paymentChannel === "x402" ? undefined : telemetry,
-        paymentChannel
-      });
-
-      const extraHeaders: Record<string, string> = {};
-      if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
-        const settler =
-          deps.settler ?? createFacilitatorSettler(x402Config, deps.fetchImpl);
-        const settlement = await settler(paymentHeader, requirement);
-        if (!settlement.settled) {
-          await result.onSettlementFailed?.(settlement.reason);
-          return create402Response(
-            requirement,
-            settlement.reason ?? "Payment settlement failed; tool result withheld"
-          );
-        }
-        await result.onSettlementConfirmed?.(settlement.txHash);
-        Object.assign(
-          extraHeaders,
-          buildPaymentResponseHeaders({
-            settled: true,
-            txHash: settlement.txHash,
-            network: x402Config.network,
-            extensionResponses: settlement.extensionResponses
-          })
-        );
-        telemetry.record({
-          timestamp: new Date().toISOString(),
-          tool: toolName,
-          durationMs: 0,
-          cacheHit: Boolean(result.payload.cached),
-          success: true,
-          paymentChannel: "x402",
-          amountUsd: toolEntry?.priceUsd ?? 0,
-          txHash: settlement.txHash
-        });
-        try {
-          await metricsStore?.recordSettlement({
-            timestamp: new Date().toISOString(),
-            tool: toolName,
-            route: "mcp",
-            amountUsd: toolEntry?.priceUsd ?? 0,
-            txHash: settlement.txHash,
-            orderId: typeof result.payload.order_id === "string" ? result.payload.order_id : undefined,
-            network: toCaip2Network(x402Config.network),
-            cacheHit: Boolean(result.payload.cached)
-          });
-        } catch {
-          // Fail-open
-        }
-      }
-
-      return jsonResponse(
-        {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: JSON.stringify(result.payload) }],
-            isError: !result.ok
-          }
-        },
-        200,
-        extraHeaders
-      );
-    }
-
-    return jsonResponse(
-      { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${rpc.method}` } },
-      404
-    );
-  }
+  const mcpRes = await handleMcpJsonRpcRoute(request, gatewayOpts);
+  if (mcpRes) return mcpRes;
 
   return jsonResponse({ error: "Not found" }, 404);
 }

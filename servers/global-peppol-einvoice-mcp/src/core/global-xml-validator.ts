@@ -57,6 +57,79 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+const KNOWN_EINV_PREFIXES = new Set(["cbc", "cac", "rsm", "ram", "qdt", "udt"]);
+
+function checkXmlWellFormednessAndNamespaces(
+  xml: string,
+  errors: string[],
+  warnings: string[]
+): void {
+  const cleaned = xml
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\?[\s\S]*?\?>/g, "");
+
+  // Check for unclosed angle bracket at the end of a tag
+  const withoutValidTags = cleaned.replace(/<\/?[a-zA-Z_][\w.:-]*(?:\s[^<>]*)?\s*\/?>/g, "");
+  if (withoutValidTags.includes("<")) {
+    errors.push("Malformed XML: unclosed or invalid '<' tag syntax.");
+  }
+
+  const stack: string[] = [];
+  const usedPrefixes = new Set<string>();
+  const declaredPrefixes = new Set<string>();
+
+  for (const nsMatch of cleaned.matchAll(/\bxmlns:([a-zA-Z_][\w.-]*)\s*=/g)) {
+    if (nsMatch[1]) declaredPrefixes.add(nsMatch[1]);
+  }
+
+  const tagRe = /<(\/?)([a-zA-Z_][\w.:-]*)(\s[^<>]*)?\s*(\/?)>/g;
+  for (const m of cleaned.matchAll(tagRe)) {
+    const isClosing = m[1] === "/";
+    const fullName = m[2]!;
+    const isSelfClosing = m[4] === "/";
+
+    const colonIdx = fullName.indexOf(":");
+    if (colonIdx > 0) {
+      const prefix = fullName.slice(0, colonIdx);
+      if (KNOWN_EINV_PREFIXES.has(prefix)) {
+        usedPrefixes.add(prefix);
+      }
+    }
+
+    if (isClosing) {
+      if (stack.length === 0) {
+        errors.push(`Malformed XML: unexpected closing tag </${fullName}>`);
+      } else {
+        const expected = stack.pop()!;
+        if (expected !== fullName) {
+          errors.push(`Malformed XML: mismatched closing tag </${fullName}> (expected </${expected}>)`);
+        }
+      }
+    } else if (!isSelfClosing) {
+      stack.push(fullName);
+    }
+  }
+
+  while (stack.length > 0) {
+    const unclosed = stack.pop()!;
+    errors.push(`Malformed XML: unclosed element <${unclosed}>`);
+  }
+
+  if (usedPrefixes.size > 0) {
+    const missing = [...usedPrefixes].filter((p) => !declaredPrefixes.has(p));
+    if (missing.length > 0) {
+      if (declaredPrefixes.size > 0) {
+        for (const p of missing) {
+          errors.push(`Undeclared XML namespace prefix: ${p}`);
+        }
+      } else {
+        warnings.push(`XML omits xmlns declarations for prefixed elements: ${missing.join(", ")}.`);
+      }
+    }
+  }
+}
+
 /**
  * Deterministic structural, profile, and arithmetic validator for:
  * - Peppol PINT (MY, SG, A-NZ, JP, Global)
@@ -106,6 +179,8 @@ export function validateGlobalEInvoice(
       }
     };
   }
+
+  checkXmlWellFormednessAndNamespaces(trimmed, errors, warnings);
 
   if (isCii) {
     if (expectedProfile && expectedProfile !== "AUTO" && expectedProfile !== "CII") {

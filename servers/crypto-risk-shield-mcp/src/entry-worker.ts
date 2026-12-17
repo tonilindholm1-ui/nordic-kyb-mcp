@@ -1,5 +1,6 @@
 import {
   createMcpX402WorkerHandler,
+  type FactoryWorkerEnv,
   formatMcpError,
   ToolError
 } from "@jarvis-marketplace/mcp-kit";
@@ -19,6 +20,12 @@ import {
 import { CRYPTO_RISK_TOOLS } from "./mcp/server.js";
 
 export const SERVICE_VERSION = "0.1.0";
+export const POLICY_VERSION = "2026-12-17";
+
+export interface CryptoRiskWorkerEnv extends FactoryWorkerEnv {
+  BUILD_SHA?: string;
+  POLICY_VERSION?: string;
+}
 
 const LANDING_HTML = `<!doctype html>
 <html lang="en">
@@ -50,7 +57,7 @@ const LANDING_HTML = `<!doctype html>
 </body>
 </html>`;
 
-export const handleWorkerRequest = createMcpX402WorkerHandler({
+export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEnv>({
   meta: {
     serviceId: "crypto-risk-shield-mcp",
     serviceName: "Heimo Studio — Crypto Risk & Liquidation Shield MCP",
@@ -64,7 +71,7 @@ export const handleWorkerRequest = createMcpX402WorkerHandler({
   },
   tools: CRYPTO_RISK_TOOLS,
   landingHtml: LANDING_HTML,
-  executeTool: async ({ toolName, args, cache, fetchImpl }) => {
+  executeTool: async ({ toolName, args, cache, env, fetchImpl }) => {
     try {
       if (toolName === "check_risk_coverage") {
         const sym = typeof args.symbol === "string" && args.symbol.trim()
@@ -80,6 +87,8 @@ export const handleWorkerRequest = createMcpX402WorkerHandler({
             exchanges: ["hyperliquid", "okx", "deribit"],
             defaultMaxAccountRiskPct: 1.0,
             defaultDailyDrawdownKillSwitchPct: -3.0,
+            policyVersion: env?.POLICY_VERSION || POLICY_VERSION,
+            buildSha: env?.BUILD_SHA || null,
             pricingUsd: {
               check_risk_coverage: 0,
               get_funding_and_oi_snapshot: 0.01,
@@ -99,11 +108,11 @@ export const handleWorkerRequest = createMcpX402WorkerHandler({
             recoveryHint: "Pass { symbol: 'BTC' }."
           });
         }
-        const { symbol, feeds, cached } = await fetchMultiExchangePerpFeeds(parsed.data.symbol, {
+        const { symbol, feeds, cached, observedAt } = await fetchMultiExchangePerpFeeds(parsed.data.symbol, {
           cache,
           fetchImpl
         });
-        const payload = computeFundingAndOiSnapshot(symbol, feeds, cached);
+        const payload = computeFundingAndOiSnapshot(symbol, feeds, cached, observedAt);
         return { ok: true, billable: true, payload };
       }
 
@@ -116,11 +125,11 @@ export const handleWorkerRequest = createMcpX402WorkerHandler({
             recoveryHint: "Provide symbol, side (LONG/SHORT), accountEquityUsd, positionNotionalUsd, leverage."
           });
         }
-        const { symbol, feeds, cached } = await fetchMultiExchangePerpFeeds(parsed.data.symbol, {
+        const { symbol, feeds, cached, observedAt } = await fetchMultiExchangePerpFeeds(parsed.data.symbol, {
           cache,
           fetchImpl
         });
-        const snapshot = computeFundingAndOiSnapshot(symbol, feeds, cached);
+        const snapshot = computeFundingAndOiSnapshot(symbol, feeds, cached, observedAt);
         const payload = evaluatePositionLiquidationRisk(parsed.data, snapshot);
         return { ok: true, billable: true, payload };
       }
@@ -137,8 +146,8 @@ export const handleWorkerRequest = createMcpX402WorkerHandler({
         const uniqueSymbols = [...new Set(parsed.data.positions.map((p) => normalizeSymbol(p.symbol)))];
         const feedEntries = await Promise.all(
           uniqueSymbols.map(async (sym) => {
-            const { symbol, feeds, cached } = await fetchMultiExchangePerpFeeds(sym, { cache, fetchImpl });
-            return [symbol, computeFundingAndOiSnapshot(symbol, feeds, cached)] as const;
+            const { symbol, feeds, cached, observedAt } = await fetchMultiExchangePerpFeeds(sym, { cache, fetchImpl });
+            return [symbol, computeFundingAndOiSnapshot(symbol, feeds, cached, observedAt)] as const;
           })
         );
         const snapshots = new Map(feedEntries);

@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 /**
  * Reference x402 v2 buyer client for Nordic Verify's 2-step Peppol -> NO KYB flow.
  *
@@ -41,11 +43,16 @@ export async function executePaidX402Call({
   fetchImpl = fetch,
   signPayment
 }) {
+  const requestBody =
+    body && typeof body === "object" && !Array.isArray(body) && !body.orderId
+      ? { ...body, orderId: `ord_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}` }
+      : body;
+
   // 1. Probe for live 402 challenge
   const probe = await fetchImpl(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...extraHeaders },
-    body: JSON.stringify(body),
+    body: JSON.stringify(requestBody),
     signal: AbortSignal.timeout(timeoutMs)
   });
 
@@ -92,17 +99,38 @@ export async function executePaidX402Call({
       "PAYMENT-SIGNATURE": paymentHeader,
       ...extraHeaders
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(requestBody),
     signal: AbortSignal.timeout(timeoutMs)
   });
 
-  const payload = await paidRes.json();
+  const payload = await paidRes.json().catch(() => ({}));
+  if (
+    paidRes.status === 503 &&
+    (payload?.status === "settlement_unknown" || payload?.do_not_resign_new_payment === true)
+  ) {
+    return {
+      status: 503,
+      settlement_unknown: true,
+      do_not_resign_new_payment: true,
+      reservedUsd: priceUsd,
+      paidUsd: 0,
+      orderId: requestBody?.orderId ?? payload?.order_id ?? null,
+      payload,
+      txHash: null
+    };
+  }
+
   const prRaw = paidRes.headers.get("payment-response") || paidRes.headers.get("x-payment-response");
   const paymentResponse = prRaw ? JSON.parse(Buffer.from(prRaw, "base64").toString("utf8")) : null;
+  const settledConfirmed = Boolean(
+    paymentResponse && (paymentResponse.success === true || paymentResponse.settled === true)
+  );
+  const paidUsd =
+    paidRes.status === 200 && settledConfirmed && payload?.billable !== false ? priceUsd : 0;
 
   return {
     status: paidRes.status,
-    paidUsd: paidRes.status === 200 ? priceUsd : 0,
+    paidUsd,
     payload,
     txHash: paymentResponse?.transaction ?? paymentResponse?.txHash ?? null
   };
@@ -139,7 +167,18 @@ export async function runTwoStepBuyerFlow({
     fetchImpl,
     signPayment
   });
-  remainingUsd = Number((remainingUsd - step1.paidUsd).toFixed(6));
+  const step1BudgetUsed = step1.reservedUsd ?? step1.paidUsd;
+  remainingUsd = Number((remainingUsd - step1BudgetUsed).toFixed(6));
+
+  if (step1.settlement_unknown) {
+    return {
+      step1,
+      step2: null,
+      totalPaidUsd: step1.paidUsd,
+      reservedUsd: step1.reservedUsd ?? 0,
+      skippedReason: "SETTLEMENT_UNKNOWN_RECONCILE_REQUIRED"
+    };
+  }
 
   const offer = step1.payload?.next_action;
   if (!offer || !offer.url) {

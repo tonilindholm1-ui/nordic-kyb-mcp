@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { ToolError } from "@jarvis-marketplace/mcp-kit";
+import { isPeppolProfileSupported } from "../providers/peppol.js";
 import type { ProviderContext } from "../providers/types.js";
 import { getNordicFinancials, verifyNordicCompany } from "./aggregator.js";
 import type { EuSupplierOnboardingAuditInputSchema } from "./schemas.js";
@@ -44,7 +45,12 @@ function toHex(buf: ArrayBuffer): string {
 async function signAuditPayload(
   canonicalPayload: string,
   signingSecret?: string
-): Promise<{ payload_sha256: string; signature_alg: "HMAC-SHA256" | "SHA-256"; signature: string }> {
+): Promise<{
+  payload_sha256: string;
+  signature_alg: "HMAC-SHA256" | "UNSIGNED_SHA256";
+  verified_issuer_signature: boolean;
+  signature: string | null;
+}> {
   const bytes = new TextEncoder().encode(canonicalPayload);
   const hashBuf = await crypto.subtle.digest("SHA-256", bytes);
   const payload_sha256 = toHex(hashBuf);
@@ -61,20 +67,22 @@ async function signAuditPayload(
     return {
       payload_sha256,
       signature_alg: "HMAC-SHA256",
+      verified_issuer_signature: true,
       signature: toHex(sigBuf)
     };
   }
 
   return {
     payload_sha256,
-    signature_alg: "SHA-256",
-    signature: payload_sha256
+    signature_alg: "UNSIGNED_SHA256",
+    verified_issuer_signature: false,
+    signature: null
   };
 }
 
 /**
  * Composite high-ticket EU/Nordic supplier onboarding audit ($0.45):
- * combines official registry KYB, live EU VIES, Peppol Directory,
+ * combines official registry KYB, live EU VIES (FI) or MVA (NO), Peppol SML/SMP + Directory,
  * optional financial health, ISO 13616 IBAN MOD-97 check, and a
  * cryptographic GO / HOLD / REJECT audit receipt.
  */
@@ -88,7 +96,7 @@ export async function runEuSupplierOnboardingAudit(
       {
         country: input.country,
         companyId: input.companyId,
-        includeVies: true,
+        includeVies: input.country !== "NO",
         includePeppol: true
       },
       ctx
@@ -122,6 +130,7 @@ export async function runEuSupplierOnboardingAudit(
 
   const blockers: string[] = [];
   const holdReasons: string[] = [];
+  const incompleteSources: string[] = [];
 
   if (kyb.status === "INACTIVE_OR_DISSOLVED" || kyb.status === "BANKRUPTCY_OR_LIQUIDATION") {
     blockers.push(`COMPANY_STATUS_${kyb.status}`);
@@ -142,16 +151,55 @@ export async function runEuSupplierOnboardingAudit(
     holdReasons.push("IBAN_COUNTRY_MISMATCH");
   }
 
-  if (kyb.vies.isValid !== true) {
-    holdReasons.push(kyb.vies.status === "unavailable" ? "VIES_UNAVAILABLE" : "VIES_NOT_VALID");
+  // F11: Norway is non-EU (VIES not applicable); verify Norwegian MVA registration via vatRegister.
+  if (input.country === "NO") {
+    if (kyb.registers.vatRegister !== true) {
+      holdReasons.push("NO_MVA_NOT_REGISTERED");
+    }
+  } else {
+    if (kyb.vies.status === "unavailable") {
+      incompleteSources.push("eu_vies");
+      holdReasons.push("VIES_UNAVAILABLE");
+    } else if (kyb.vies.isValid !== true) {
+      holdReasons.push("VIES_NOT_VALID");
+    }
   }
 
-  if (kyb.peppol.registered !== true) {
+  const peppolRaw = kyb.peppol as {
+    status: string;
+    registered: boolean | null;
+    participantIds: string[];
+    supportsBisBilling3: boolean;
+    profiles?: string[];
+    profileSupported?: boolean | null;
+    source?: string;
+    observedAt?: string;
+  };
+  const peppolProfiles = Array.isArray(peppolRaw.profiles) ? peppolRaw.profiles : [];
+  const profileSupported =
+    peppolRaw.registered === true
+      ? isPeppolProfileSupported(peppolProfiles, input.requiredPeppolProfile)
+      : null;
+
+  const peppolUnavailable =
+    peppolRaw.status === "unavailable" || peppolRaw.status === "source_unavailable";
+  if (peppolUnavailable) {
+    incompleteSources.push("peppol");
+    holdReasons.push("PEPPOL_SOURCE_UNAVAILABLE");
+  } else if (peppolRaw.registered !== true) {
     holdReasons.push("PEPPOL_NOT_REGISTERED");
+  } else if (
+    input.requiredPeppolProfile &&
+    input.requiredPeppolProfile.trim() !== "" &&
+    profileSupported === false
+  ) {
+    // F03: Registered in Peppol but lacks the required document/profile capability
+    holdReasons.push("PEPPOL_PROFILE_UNSUPPORTED");
   }
 
   if (input.includeFinancials) {
     if (!financials || financials.available === false) {
+      incompleteSources.push("financial_statements");
       holdReasons.push("FINANCIALS_UNAVAILABLE");
     } else if (
       typeof financials.metrics.totalEquity === "number" &&
@@ -161,30 +209,68 @@ export async function runEuSupplierOnboardingAudit(
     }
   }
 
+  const available = incompleteSources.length === 0;
   const verdict: OnboardingAuditVerdict =
     blockers.length > 0 ? "REJECT" : holdReasons.length > 0 ? "HOLD" : "GO";
 
   const issuedAt = new Date().toISOString();
+  const sourceObservedAt = peppolRaw.observedAt ?? issuedAt;
+  const ttlSeconds = 86400;
   const receiptId = `aud_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+  const financialsSummary = financials
+    ? {
+        available: financials.available,
+        periodEnd: financials.periodEnd,
+        currency: financials.currency,
+        revenue: financials.metrics.revenue,
+        netProfit: financials.metrics.netProfit,
+        totalEquity: financials.metrics.totalEquity,
+        equityRatioPct: financials.metrics.equityRatioPct
+      }
+    : null;
+
+  const peppolSummary = {
+    registered: peppolRaw.registered,
+    participantIds: peppolRaw.participantIds,
+    profiles: peppolProfiles,
+    requiredPeppolProfile: input.requiredPeppolProfile ?? null,
+    profileSupported
+  };
+
+  const viesSummary = {
+    status: kyb.vies.status,
+    isValid: kyb.vies.isValid
+  };
+
   const canonical = JSON.stringify({
     receipt_id: receiptId,
     country: kyb.country,
     companyId: kyb.companyId,
     name: kyb.name,
     verdict,
+    available,
     blockers,
-    holdReasons,
-    ibanValid: ibanCheck.validChecksum ?? null,
-    issued_at: issuedAt
+    hold_reasons: holdReasons,
+    incomplete_sources: incompleteSources,
+    registers: kyb.registers,
+    vies: viesSummary,
+    peppol: peppolSummary,
+    iban_check: ibanCheck,
+    financials_summary: financialsSummary,
+    ttl_seconds: ttlSeconds,
+    issued_at: issuedAt,
+    source_observed_at: sourceObservedAt
   });
   const sig = await signAuditPayload(canonical, opts.signingSecret);
 
   return {
     ok: true as const,
-    available: true as const,
+    available,
     verdict,
     blockers,
     hold_reasons: holdReasons,
+    incomplete_sources: incompleteSources,
     supplier: {
       country: kyb.country,
       companyId: kyb.companyId,
@@ -192,27 +278,20 @@ export async function runEuSupplierOnboardingAudit(
       status: kyb.status,
       registers: kyb.registers,
       viesValid: kyb.vies.isValid,
-      peppolRegistered: kyb.peppol.registered,
-      peppolParticipantIds: kyb.peppol.participantIds,
-      requiredPeppolProfile: input.requiredPeppolProfile ?? null
+      peppolRegistered: peppolRaw.registered,
+      peppolParticipantIds: peppolRaw.participantIds,
+      peppolProfiles,
+      requiredPeppolProfile: input.requiredPeppolProfile ?? null,
+      peppolProfileSupported: profileSupported
     },
     iban_check: ibanCheck,
-    financials_summary: financials
-      ? {
-          available: financials.available,
-          periodEnd: financials.periodEnd,
-          currency: financials.currency,
-          revenue: financials.metrics.revenue,
-          netProfit: financials.metrics.netProfit,
-          totalEquity: financials.metrics.totalEquity,
-          equityRatioPct: financials.metrics.equityRatioPct
-        }
-      : null,
+    financials_summary: financialsSummary,
     audit_receipt: {
       receipt_id: receiptId,
       issuer: "Heimo Studio (heimostudio.com)",
       issued_at: issuedAt,
-      ttl_seconds: 86400,
+      source_observed_at: sourceObservedAt,
+      ttl_seconds: ttlSeconds,
       ...sig
     },
     attribution: `${kyb.attribution}${financials ? `; ${financials.attribution}` : ""}`

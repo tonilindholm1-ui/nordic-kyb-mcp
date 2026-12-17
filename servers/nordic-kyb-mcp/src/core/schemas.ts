@@ -59,7 +59,11 @@ export const VerifyCompanyOutputSchema = z.object({
     status: z.enum(["found", "not_found", "unavailable", "skipped"]),
     registered: z.boolean().nullable(),
     participantIds: z.array(z.string()),
-    supportsBisBilling3: z.boolean()
+    supportsBisBilling3: z.boolean(),
+    profiles: z.array(z.string()).optional(),
+    profileSupported: z.boolean().nullable().optional(),
+    source: z.enum(["sml_smp", "peppol_directory", "none"]).optional(),
+    observedAt: z.string().optional()
   }),
   risk_flags: z.array(RiskFlagSchema),
   sources_status: z.record(z.string()),
@@ -162,15 +166,39 @@ export const FullDueDiligenceInputSchema = z.object({
   companyId: z.string().min(6).describe("Finnish Y-tunnus (0112038-9) or Norwegian org.nr (923609016).")
 });
 
+export const PreviewFiCompanyBatchInputSchema = z.object({
+  clientId: z.string().min(1).max(120).optional().default("preview-client").describe("Optional caller/tenant identifier."),
+  rows: z.array(z.record(z.unknown())).min(1).max(5).optional().describe("Array of 1-5 input company rows to preview ($0.00)."),
+  csvText: z.string().max(20_000).optional().describe("Optional CSV text with header row (1-5 rows; name, city, domain, businessId/ytunnus)."),
+  previewLimit: z.number().int().min(1).max(5).optional().default(5).describe("Max preview rows to return (1-5)."),
+  allowedWriteFields: z
+    .array(z.enum(["officialName", "businessId", "registryStatus", "sourceRef", "checkedAt"]))
+    .optional()
+    .describe("Optional whitelist of CRM write fields.")
+});
+
+export const QuoteFiCompanyBatchInputSchema = z.object({
+  clientId: z.string().min(1).max(120).describe("Tenant/client identifier."),
+  batchId: z.string().max(120).optional().describe("Optional batch identifier."),
+  rows: z.array(z.record(z.unknown())).min(1).max(20).optional().describe("Array of 1-20 input company rows to quote ($0.00)."),
+  csvText: z.string().max(200_000).optional().describe("Optional CSV text (1-20 rows)."),
+  maxBatchBudgetUsd: z.number().min(0).max(500).optional().describe("Optional hard USD budget cap."),
+  allowedWriteFields: z
+    .array(z.enum(["officialName", "businessId", "registryStatus", "sourceRef", "checkedAt"]))
+    .optional()
+});
+
 export const ResolveFiCompanyBatchInputSchema = z.object({
   clientId: z.string().min(1).max(120).describe("Tenant/client identifier for strict isolation."),
   batchId: z.string().max(120).optional().describe("Optional batch identifier for per-entity deduplication."),
+  jobId: z.string().min(4).max(120).optional().describe("Immutable quote jobId from quote_fi_company_batch for 1-20 row batches."),
+  priceVersion: z.string().max(64).optional().describe("Expected priceVersion from quote_fi_company_batch."),
   idempotencyKey: z.string().min(1).max(160).optional().describe("Optional idempotency key to prevent duplicate billing on retries."),
-  rows: z.array(z.record(z.unknown())).max(500).optional().describe("Array of input company rows (up to 5 rows via single MCP/x402 call, up to 500 via Apify batch)."),
-  csvText: z.string().max(200_000).optional().describe("Optional CSV text with header row (name, city, domain, businessId/ytunnus)."),
+  rows: z.array(z.record(z.unknown())).max(20).optional().describe("Array of 1 company row (fixed $0.05 x402) or 1-20 rows with quote jobId / B2B / Apify."),
+  csvText: z.string().max(200_000).optional().describe("Optional CSV text (header + data rows)."),
   maxBatchBudgetUsd: z.number().min(0).max(500).optional().describe("Optional hard USD budget cap for this batch."),
-  previewOnly: z.boolean().optional().default(false).describe("Preview mode ($0.00 charged; caps output to previewLimit)."),
-  previewLimit: z.number().int().min(1).max(10).optional().default(5).describe("Max rows in previewOnly mode (1-10)."),
+  previewOnly: z.boolean().optional().default(false).describe("Preview mode ($0.00 charged; for multi-row free previews use preview_fi_company_batch)."),
+  previewLimit: z.number().int().min(1).max(5).optional().default(1).describe("Max rows in previewOnly mode (1-5)."),
   allowedWriteFields: z
     .array(z.enum(["officialName", "businessId", "registryStatus", "sourceRef", "checkedAt"]))
     .optional()

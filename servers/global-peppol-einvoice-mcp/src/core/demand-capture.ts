@@ -1,4 +1,10 @@
-import { type CacheStore, type TelemetrySink } from "@jarvis-marketplace/mcp-kit";
+import {
+  type CacheStore,
+  type D1DatabaseLike,
+  sha256Hex,
+  type TelemetryEventType,
+  type TelemetrySink
+} from "@jarvis-marketplace/mcp-kit";
 import { z } from "zod";
 
 export const REQUEST_CUSTOM_TOOL_SCHEMA = {
@@ -149,9 +155,67 @@ function findExistingMatch(input: RequestCustomToolInput): {
   return null;
 }
 
+async function deriveBuyerGroup(
+  input: RequestCustomToolInput,
+  clientId?: string
+): Promise<string> {
+  const raw =
+    clientId?.trim() ||
+    input.parent_order_id?.trim() ||
+    input.target_system?.trim() ||
+    "anonymous";
+  if (raw === "anonymous") {
+    return "bg_anonymous";
+  }
+  const digest = await sha256Hex(`demand-buyer-group-v1:${raw}`);
+  return `bg_${digest.slice(0, 12)}`;
+}
+
+async function persistDemandToD1(
+  d1: D1DatabaseLike | undefined,
+  record: {
+    request_id: string;
+    service_id: string;
+    goal: string;
+    country: string;
+    desired_output_type: string;
+    price_band_usd?: string;
+    created_at: string;
+    payload: Record<string, unknown>;
+  }
+): Promise<void> {
+  if (!d1) return;
+  try {
+    await d1
+      .prepare(
+        `INSERT OR REPLACE INTO demand_requests (request_id, service_id, goal, country, desired_output_type, price_band_usd, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        record.request_id,
+        record.service_id,
+        record.goal,
+        record.country,
+        record.desired_output_type,
+        record.price_band_usd ?? null,
+        JSON.stringify(record.payload),
+        record.created_at
+      )
+      .run();
+  } catch {
+    // Non-fatal: cache record and telemetry remain primary when D1 is unavailable.
+  }
+}
+
 export async function recordCustomToolDemand(
   rawArgs: unknown,
-  deps: { cache: CacheStore; telemetry?: TelemetrySink; toolVersion?: string }
+  deps: {
+    cache: CacheStore;
+    telemetry?: TelemetrySink;
+    toolVersion?: string;
+    d1?: D1DatabaseLike;
+    serviceId?: string;
+    clientId?: string;
+  }
 ): Promise<{ ok: boolean; payload: Record<string, unknown> }> {
   const parsed = requestCustomToolZod.safeParse(rawArgs ?? {});
   if (!parsed.success) {
@@ -171,17 +235,87 @@ export async function recordCustomToolDemand(
   }
 
   const input = parsed.data;
+  const serviceId = deps.serviceId ?? "global-peppol-einvoice-mcp";
   const dedupKey = `demand-dedup-v1:${input.goal}:${input.country}:${input.desired_output_type}:${input.price_band_usd ?? ""}:${input.expected_frequency ?? ""}:${String(Boolean(input.need_monthly_invoice))}`;
+  const buyerGroup = await deriveBuyerGroup(input, deps.clientId);
   const existingReqId = await deps.cache.get<string>(dedupKey);
   if (existingReqId) {
+    const now = new Date().toISOString();
+    const statusKey = `demand-status-v1:${existingReqId}`;
+    const existingStatus = (await deps.cache.get<Record<string, unknown>>(statusKey)) ?? {};
+    const existingMatch = findExistingMatch(input);
+    const prevCount =
+      typeof existingStatus.occurrence_count === "number" && existingStatus.occurrence_count >= 1
+        ? existingStatus.occurrence_count
+        : 1;
+    const occurrenceCount = prevCount + 1;
+    const prevGroups = Array.isArray(existingStatus.buyer_groups)
+      ? existingStatus.buyer_groups.filter((g): g is string => typeof g === "string")
+      : [];
+    const buyerGroups =
+      prevGroups.includes(buyerGroup) || prevGroups.length >= 100
+        ? prevGroups
+        : [...prevGroups, buyerGroup];
+    const uniqueBuyerGroupCount = buyerGroups.length;
+    const createdAt =
+      typeof existingStatus.created_at === "string" ? existingStatus.created_at : now;
+
+    const updatedStatusRecord: Record<string, unknown> = {
+      ...existingStatus,
+      request_id: existingReqId,
+      status: "already_recorded",
+      goal: input.goal,
+      country: input.country,
+      desired_output_type: input.desired_output_type,
+      ...(input.target_system ? { target_system: input.target_system } : {}),
+      existing_match: existingMatch,
+      created_at: createdAt,
+      last_seen_at: now,
+      occurrence_count: occurrenceCount,
+      buyer_groups: buyerGroups,
+      unique_buyer_group_count: uniqueBuyerGroupCount
+    };
+
+    await deps.cache.set(dedupKey, existingReqId, 3600);
+    await deps.cache.set(statusKey, updatedStatusRecord, 86_400 * 30);
+    await persistDemandToD1(deps.d1, {
+      request_id: existingReqId,
+      service_id: serviceId,
+      goal: input.goal,
+      country: input.country,
+      desired_output_type: input.desired_output_type,
+      price_band_usd: input.price_band_usd,
+      created_at: createdAt,
+      payload: updatedStatusRecord
+    });
+
+    deps.telemetry?.record({
+      timestamp: now,
+      eventType: "demand_repeated" as TelemetryEventType,
+      tool: "request_custom_tool",
+      toolVersion: deps.toolVersion,
+      orderId: existingReqId,
+      parentOrderId: input.parent_order_id,
+      durationMs: 0,
+      cacheHit: true,
+      success: true,
+      paymentChannel: "free",
+      amountUsd: 0
+    });
+
     return {
       ok: true,
       payload: {
         ok: true,
         request_id: existingReqId,
+        status_url: `https://peppol.heimostudio.com/tools/request_custom_tool/status/${existingReqId}`,
         status: "already_recorded",
         deduplicated: true,
-        existing_match: findExistingMatch(input),
+        occurrence_count: occurrenceCount,
+        last_seen_at: now,
+        buyer_groups: buyerGroups,
+        unique_buyer_group_count: uniqueBuyerGroupCount,
+        existing_match: existingMatch,
         free_alternative: {
           tool: "check_peppol_coverage",
           url: "https://peppol.heimostudio.com/tools/check_peppol_coverage"
@@ -194,21 +328,33 @@ export async function recordCustomToolDemand(
   const requestId = `req_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const createdAt = new Date().toISOString();
   const existingMatch = findExistingMatch(input);
+  const buyerGroups = [buyerGroup];
+  const statusRecord: Record<string, unknown> = {
+    request_id: requestId,
+    status: "recorded",
+    goal: input.goal,
+    country: input.country,
+    desired_output_type: input.desired_output_type,
+    ...(input.target_system ? { target_system: input.target_system } : {}),
+    existing_match: existingMatch,
+    created_at: createdAt,
+    last_seen_at: createdAt,
+    occurrence_count: 1,
+    buyer_groups: buyerGroups,
+    unique_buyer_group_count: 1
+  };
   await deps.cache.set(dedupKey, requestId, 3600);
-  await deps.cache.set(
-    `demand-status-v1:${requestId}`,
-    {
-      request_id: requestId,
-      status: "recorded",
-      goal: input.goal,
-      country: input.country,
-      desired_output_type: input.desired_output_type,
-      ...(input.target_system ? { target_system: input.target_system } : {}),
-      existing_match: existingMatch,
-      created_at: createdAt
-    },
-    86_400 * 30
-  );
+  await deps.cache.set(`demand-status-v1:${requestId}`, statusRecord, 86_400 * 30);
+  await persistDemandToD1(deps.d1, {
+    request_id: requestId,
+    service_id: serviceId,
+    goal: input.goal,
+    country: input.country,
+    desired_output_type: input.desired_output_type,
+    price_band_usd: input.price_band_usd,
+    created_at: createdAt,
+    payload: statusRecord
+  });
 
   deps.telemetry?.record({
     timestamp: createdAt,
@@ -232,6 +378,10 @@ export async function recordCustomToolDemand(
       status_url: `https://peppol.heimostudio.com/tools/request_custom_tool/status/${requestId}`,
       status: "recorded",
       deduplicated: false,
+      occurrence_count: 1,
+      last_seen_at: createdAt,
+      buyer_groups: buyerGroups,
+      unique_buyer_group_count: 1,
       recorded: {
         goal: input.goal,
         country: input.country,

@@ -1,5 +1,11 @@
-import { verifyB2BApiKey } from "../b2b-auth.js";
+import { sha256Hex, verifyB2BApiKey } from "../b2b-auth.js";
 import type { KvNamespaceLike } from "../cache.js";
+import {
+  D1OrderReceiptStore,
+  InMemoryD1Database,
+  type D1DatabaseLike,
+  type D1OrderReservationResult
+} from "../d1-store.js";
 import {
   createEmptyMetricsSummary,
   type SettlementMetricsStore
@@ -8,11 +14,15 @@ import type { ReliabilityIndexStore } from "../reliability-index.js";
 import type { TelemetrySink } from "../telemetry.js";
 import {
   buildBazaarExtension,
+  buildMcpBazaarExtension,
   buildPaymentResponseHeaders,
   buildX402Requirement,
   create402Response,
   createFacilitatorSettler,
   createFacilitatorVerifier,
+  encodeBase64Json,
+  extractPayerFromPaymentHeader,
+  extractPaymentNonceHash,
   extractX402Header,
   isValidRecipientAddress,
   toCaip2Network,
@@ -32,6 +42,12 @@ export interface X402GatewayToolSpec {
   exampleInput: Record<string, unknown>;
   exampleOutput?: Record<string, unknown>;
   tags?: string[];
+  annotations?: {
+    readOnlyHint: boolean;
+    destructiveHint: boolean;
+    idempotentHint: boolean;
+    openWorldHint: boolean;
+  };
 }
 
 export interface X402GatewayServiceMeta {
@@ -63,8 +79,10 @@ export interface X402GatewayRouteOptions {
   telemetry?: TelemetrySink;
   metricsStore?: SettlementMetricsStore;
   metricsAdminToken?: string;
-  b2bAuth?: { kv?: KvNamespaceLike; envKeysCsv?: string };
+  b2bAuth?: { kv?: KvNamespaceLike; d1?: D1DatabaseLike; envKeysCsv?: string };
   reliabilityIndex?: ReliabilityIndexStore;
+  d1?: D1DatabaseLike;
+  orderStore?: D1OrderReceiptStore;
   executeTool: (
     toolName: string,
     args: Record<string, unknown>,
@@ -121,7 +139,7 @@ export function buildWellKnownX402Manifest(
     llms_txt: `${origin}/llms.txt`,
     agents_manifest: `${origin}/.well-known/agent-card.json`,
     mcp_endpoint: `${origin}/mcp`,
-    resources: [`${origin}/mcp`, ...tools.map((t) => `${origin}/tools/${t.name}`)],
+    resources: tools.map((t) => `${origin}/tools/${t.name}`),
     services: tools.map((t) => ({
       name: t.name,
       url: `${origin}/tools/${t.name}`,
@@ -295,6 +313,61 @@ export function buildLlmsTxt(
   return lines.join("\n");
 }
 
+const DEFAULT_FALLBACK_D1 = new InMemoryD1Database();
+
+function getOrderStore(opts: X402GatewayRouteOptions): D1OrderReceiptStore {
+  if (opts.orderStore) return opts.orderStore;
+  if (opts.d1) return new D1OrderReceiptStore(opts.d1);
+  return new D1OrderReceiptStore(DEFAULT_FALLBACK_D1);
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableStringify(v)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+
+function extractOrderId(args: Record<string, unknown>, request: Request): string | undefined {
+  const fromArgs = typeof args.orderId === "string" ? args.orderId.trim() : "";
+  if (fromArgs) return fromArgs;
+  const fromHeader = request.headers.get("x-order-id")?.trim() ?? "";
+  return fromHeader || undefined;
+}
+
+function settlementUnknownResponse(orderId?: string, reason?: string): Response {
+  return jsonGatewayResponse(
+    {
+      ok: false,
+      status: "settlement_unknown",
+      ...(orderId ? { order_id: orderId } : {}),
+      do_not_resign_new_payment: true,
+      retryable_reconcile: true,
+      error: {
+        code: "SETTLEMENT_UNKNOWN_RECONCILE_REQUIRED",
+        message: reason ?? "Payment settlement outcome is unknown; reconcile before retrying and do not re-sign"
+      }
+    },
+    503
+  );
+}
+
+function normalizeMcpMetaPayment(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed || null;
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return encodeBase64Json(raw);
+  }
+  return null;
+}
+
 export async function handleX402GatewayRoute(
   request: Request,
   opts: X402GatewayRouteOptions
@@ -440,15 +513,49 @@ export async function handleX402GatewayRoute(
       exampleOutput: tool.exampleOutput
     });
 
+    let rawArgs: Record<string, unknown> = {};
+    const rawBodyText = await request.text();
+    if (rawBodyText.trim()) {
+      try {
+        const parsed = JSON.parse(rawBodyText) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonGatewayResponse(
+            { ok: false, error: { code: "INVALID_JSON_OBJECT", message: "Request body must be a JSON object" } },
+            400
+          );
+        }
+        rawArgs = parsed as Record<string, unknown>;
+      } catch {
+        return jsonGatewayResponse(
+          { ok: false, error: { code: "INVALID_JSON", message: "Malformed JSON request body" } },
+          400
+        );
+      }
+    }
+
     let paymentChannel: "free" | "x402" | "b2b_api_key" | "disabled_dev" =
       tool.priceUsd === 0 ? "free" : "disabled_dev";
     let paymentHeader: string | null = null;
     let requirement: ReturnType<typeof buildX402Requirement> | null = null;
     let b2bKeyId: string | undefined;
+    const requestedOrderId = extractOrderId(rawArgs, request);
+    let orderReservation: Extract<D1OrderReservationResult, { status: "reserved" }> | null = null;
 
     if (tool.priceUsd > 0 && opts.config.enabled) {
       const b2bResult = await verifyB2BApiKey(request, opts.b2bAuth);
       if (b2bResult.headerPresent && !b2bResult.authenticated) {
+        if (b2bResult.quotaExceeded || b2bResult.statusCode === 429) {
+          return jsonGatewayResponse(
+            {
+              ok: false,
+              error: {
+                code: "B2B_QUOTA_EXCEEDED",
+                message: b2bResult.reason ?? "B2B API key monthly quota exceeded"
+              }
+            },
+            429
+          );
+        }
         return jsonGatewayResponse(
           {
             ok: false,
@@ -515,10 +622,89 @@ export async function handleX402GatewayRoute(
           return create402Response(requirement, undefined, challengeOpts);
         }
 
+        // Check existing order BEFORE failing on verifier `nonce already used`.
+        if (requestedOrderId) {
+          const orderStore = getOrderStore(opts);
+          const inputHash = await sha256Hex(stableStringify({ tool: tool.name, args: rawArgs }));
+          const payerScope = await extractPayerFromPaymentHeader(paymentHeader);
+          const paymentNonceHash = await extractPaymentNonceHash(paymentHeader);
+          const resv = await orderStore.reserveOrder({
+            orderId: requestedOrderId,
+            serviceId: opts.meta.serviceId,
+            toolName: tool.name,
+            toolVersion: opts.meta.version,
+            payerScope,
+            inputHash,
+            priceVersion: "v1",
+            priceUsd: tool.priceUsd,
+            paymentNonceHash
+          });
+
+          if (resv.status === "settled") {
+            const replayPayload = {
+              ...(resv.receipt.preparedPayload ?? {}),
+              replayed_receipt: true,
+              replayed_from_receipt: true,
+              settled_tx_hash: resv.receipt.txHash ?? null,
+              order_id: requestedOrderId
+            };
+            const prHeaders = buildPaymentResponseHeaders({
+              settled: true,
+              txHash: resv.receipt.txHash,
+              network: opts.config.network
+            });
+            return jsonGatewayResponse(replayPayload, 200, prHeaders);
+          }
+          if (resv.status === "conflict") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_ID_CONFLICT",
+                  message: "orderId was already used with different tool or input parameters"
+                }
+              },
+              409
+            );
+          }
+          if (resv.status === "payer_mismatch") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_PAYER_MISMATCH",
+                  message: "orderId belongs to a different payer"
+                }
+              },
+              403
+            );
+          }
+          if (resv.status === "settlement_unknown") {
+            return settlementUnknownResponse(requestedOrderId);
+          }
+          if (resv.status === "in_progress") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_IN_PROGRESS",
+                  message: "orderId is currently being processed by another request"
+                }
+              },
+              409
+            );
+          }
+          orderReservation = resv;
+        }
+
         const verifier =
           opts.verifier ?? createFacilitatorVerifier(opts.config, opts.fetchImpl);
         const verification = await verifier(paymentHeader, requirement);
         if (!verification.valid) {
+          await orderReservation?.abort();
           opts.telemetry?.record({
             timestamp: new Date().toISOString(),
             eventType: "payment_failed",
@@ -541,28 +727,17 @@ export async function handleX402GatewayRoute(
       }
     }
 
-    let rawArgs: Record<string, unknown> = {};
-    const rawBodyText = await request.text();
-    if (rawBodyText.trim()) {
-      try {
-        const parsed = JSON.parse(rawBodyText) as unknown;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return jsonGatewayResponse(
-            { ok: false, error: { code: "INVALID_JSON_OBJECT", message: "Request body must be a JSON object" } },
-            400
-          );
-        }
-        rawArgs = parsed as Record<string, unknown>;
-      } catch {
-        return jsonGatewayResponse(
-          { ok: false, error: { code: "INVALID_JSON", message: "Malformed JSON request body" } },
-          400
-        );
-      }
-    }
-
     const startedAtMs = Date.now();
-    const result = await opts.executeTool(tool.name, rawArgs, paymentChannel);
+    let result: X402GatewayToolResult;
+    try {
+      result = await opts.executeTool(tool.name, rawArgs, paymentChannel);
+      if (requestedOrderId && result.ok && !result.payload.order_id) {
+        result.payload.order_id = requestedOrderId;
+      }
+    } catch (err) {
+      await orderReservation?.abort();
+      throw err;
+    }
     const execLatencyMs = Date.now() - startedAtMs;
     try {
       await opts.reliabilityIndex?.recordOutcome({
@@ -580,7 +755,8 @@ export async function handleX402GatewayRoute(
       if (b2bKeyId) extraHeaders["X-Heimo-Key-Id"] = b2bKeyId;
     }
     const orderId =
-      typeof result.payload.order_id === "string" ? result.payload.order_id : undefined;
+      requestedOrderId ??
+      (typeof result.payload.order_id === "string" ? result.payload.order_id : undefined);
     const parentOrderId =
       (typeof rawArgs.parentOrderId === "string" ? rawArgs.parentOrderId : undefined) ??
       (typeof rawArgs.previousOrderId === "string" ? rawArgs.previousOrderId : undefined) ??
@@ -589,11 +765,22 @@ export async function handleX402GatewayRoute(
       (typeof rawArgs.offerId === "string" ? rawArgs.offerId : undefined) ??
       (request.headers.get("x-offer-id") ?? undefined);
 
+    if (paymentChannel === "x402" && (!result.ok || !result.billable)) {
+      await orderReservation?.abort();
+    }
+
     if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
+      await orderReservation?.markSettling(result.payload);
       const settler =
         opts.settler ?? createFacilitatorSettler(opts.config, opts.fetchImpl);
       const settlement = await settler(paymentHeader, requirement);
+
       if (!settlement.settled) {
+        if (settlement.state === "unknown") {
+          await orderReservation?.markUnknown();
+          return settlementUnknownResponse(orderId, settlement.reason);
+        }
+        await orderReservation?.abort();
         await result.onSettlementFailed?.(settlement.reason);
         opts.telemetry?.record({
           timestamp: new Date().toISOString(),
@@ -626,7 +813,13 @@ export async function handleX402GatewayRoute(
         );
       }
 
-      await result.onSettlementConfirmed?.(settlement.txHash);
+      try {
+        await orderReservation?.commit(result.payload, settlement.txHash);
+        await result.onSettlementConfirmed?.(settlement.txHash);
+      } catch (persistErr) {
+        console.warn("Receipt persistence degraded after settlement:", persistErr);
+        extraHeaders["X-Receipt-Persistence"] = "degraded";
+      }
 
       Object.assign(
         extraHeaders,
@@ -677,4 +870,415 @@ export async function handleX402GatewayRoute(
   }
 
   return null;
+}
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+/**
+ * Shared Streamable HTTP /mcp JSON-RPC 2.0 handler used across all Heimo Studio Workers.
+ * Supports B2B API keys (with 429 quota enforcement), x402 HTTP headers AND native
+ * MCP `_meta["x402/payment"]`, Bazaar JSON-RPC 2.0 402 challenges, D1 order idempotency,
+ * and `settlement_unknown` 503 reconciliation.
+ */
+export async function handleMcpJsonRpcRoute(
+  request: Request,
+  opts: X402GatewayRouteOptions
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (request.method !== "POST" || url.pathname !== "/mcp") {
+    return null;
+  }
+
+  let rpc: JsonRpcRequest;
+  try {
+    rpc = (await request.json()) as JsonRpcRequest;
+  } catch {
+    return jsonGatewayResponse(
+      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid JSON" } },
+      400
+    );
+  }
+
+  const id = rpc.id ?? null;
+
+  if (rpc.method === "initialize") {
+    return jsonGatewayResponse({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: opts.meta.serviceId, version: opts.meta.version }
+      }
+    });
+  }
+
+  if (rpc.method === "ping") {
+    return jsonGatewayResponse({ jsonrpc: "2.0", id, result: {} });
+  }
+
+  if (rpc.method === "notifications/initialized") {
+    return new Response(null, { status: 202, headers: X402_CORS_HEADERS });
+  }
+
+  if (rpc.method === "tools/list") {
+    return jsonGatewayResponse({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: opts.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.jsonSchema,
+          ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+          ...(t.annotations ? { annotations: t.annotations } : {})
+        }))
+      }
+    });
+  }
+
+  if (rpc.method === "tools/call") {
+    const toolName = String(rpc.params?.name ?? "");
+    const rawArgs =
+      rpc.params?.arguments &&
+      typeof rpc.params.arguments === "object" &&
+      !Array.isArray(rpc.params.arguments)
+        ? (rpc.params.arguments as Record<string, unknown>)
+        : {};
+    const toolEntry = opts.tools.find((t) => t.name === toolName);
+
+    const metaObj =
+      rpc.params?._meta &&
+      typeof rpc.params._meta === "object" &&
+      !Array.isArray(rpc.params._meta)
+        ? (rpc.params._meta as Record<string, unknown>)
+        : null;
+    const headerPayment = extractX402Header(request.headers);
+    const metaPayment = normalizeMcpMetaPayment(metaObj?.["x402/payment"]);
+    const paidViaNativeMcpMeta = !headerPayment && Boolean(metaPayment);
+
+    let paymentChannel: "free" | "x402" | "b2b_api_key" | "disabled_dev" =
+      !toolEntry || toolEntry.priceUsd === 0 ? "free" : "disabled_dev";
+    let paymentHeader: string | null = headerPayment ?? metaPayment;
+    let requirement: ReturnType<typeof buildX402Requirement> | null = null;
+    let b2bKeyId: string | undefined;
+    const requestedOrderId = extractOrderId(rawArgs, request);
+    let orderReservation: Extract<D1OrderReservationResult, { status: "reserved" }> | null = null;
+
+    if (toolEntry && toolEntry.priceUsd > 0 && opts.config.enabled) {
+      const b2bResult = await verifyB2BApiKey(request, opts.b2bAuth);
+      if (b2bResult.headerPresent && !b2bResult.authenticated) {
+        if (b2bResult.quotaExceeded || b2bResult.statusCode === 429) {
+          return jsonGatewayResponse(
+            {
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32029, message: b2bResult.reason ?? "B2B API key monthly quota exceeded" }
+            },
+            429
+          );
+        }
+        return jsonGatewayResponse(
+          {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32001, message: b2bResult.reason ?? "Invalid B2B API key" }
+          },
+          401
+        );
+      }
+
+      if (b2bResult.authenticated) {
+        paymentChannel = "b2b_api_key";
+        b2bKeyId = b2bResult.keyId;
+      } else {
+        if (!isValidRecipientAddress(opts.config.recipientAddress)) {
+          return jsonGatewayResponse(
+            {
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32002, message: "x402 recipientAddress is not configured (zero address)" }
+            },
+            503
+          );
+        }
+
+        const mcpBazaar = buildMcpBazaarExtension({
+          toolName: toolEntry.name,
+          inputSchema: toolEntry.jsonSchema,
+          exampleInput: toolEntry.exampleInput,
+          exampleOutput: toolEntry.exampleOutput
+        });
+        const challengeOpts = {
+          resourceUrl: url.toString(),
+          description: toolEntry.description,
+          serviceName: opts.meta.serviceName,
+          tags: toolEntry.tags ?? opts.meta.tags,
+          bazaar: mcpBazaar
+        };
+        requirement = buildX402Requirement({
+          config: opts.config,
+          priceUsd: toolEntry.priceUsd,
+          resource: url.toString(),
+          description: `Execute ${toolEntry.name}`
+        });
+
+        if (!paymentHeader) {
+          return create402Response(requirement, undefined, challengeOpts);
+        }
+
+        if (requestedOrderId) {
+          const orderStore = getOrderStore(opts);
+          const inputHash = await sha256Hex(stableStringify({ tool: toolEntry.name, args: rawArgs }));
+          const payerScope = await extractPayerFromPaymentHeader(paymentHeader);
+          const paymentNonceHash = await extractPaymentNonceHash(paymentHeader);
+          const resv = await orderStore.reserveOrder({
+            orderId: requestedOrderId,
+            serviceId: opts.meta.serviceId,
+            toolName: toolEntry.name,
+            toolVersion: opts.meta.version,
+            payerScope,
+            inputHash,
+            priceVersion: "v1",
+            priceUsd: toolEntry.priceUsd,
+            paymentNonceHash
+          });
+
+          if (resv.status === "settled") {
+            const replayPayload = {
+              ...(resv.receipt.preparedPayload ?? {}),
+              replayed_receipt: true,
+              replayed_from_receipt: true,
+              settled_tx_hash: resv.receipt.txHash ?? null,
+              order_id: requestedOrderId
+            };
+            const prHeaders = buildPaymentResponseHeaders({
+              settled: true,
+              txHash: resv.receipt.txHash,
+              network: opts.config.network
+            });
+            return jsonGatewayResponse(
+              {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [{ type: "text", text: JSON.stringify(replayPayload) }],
+                  isError: false,
+                  ...(paidViaNativeMcpMeta
+                    ? {
+                        structuredContent: replayPayload,
+                        _meta: {
+                          "x402/payment-response": {
+                            success: true,
+                            transaction: resv.receipt.txHash ?? null,
+                            network: toCaip2Network(opts.config.network)
+                          }
+                        }
+                      }
+                    : {})
+                }
+              },
+              200,
+              prHeaders
+            );
+          }
+          if (resv.status === "conflict") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_ID_CONFLICT",
+                  message: "orderId was already used with different tool or input parameters"
+                }
+              },
+              409
+            );
+          }
+          if (resv.status === "payer_mismatch") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_PAYER_MISMATCH",
+                  message: "orderId belongs to a different payer"
+                }
+              },
+              403
+            );
+          }
+          if (resv.status === "settlement_unknown") {
+            return settlementUnknownResponse(requestedOrderId);
+          }
+          if (resv.status === "in_progress") {
+            return jsonGatewayResponse(
+              {
+                ok: false,
+                order_id: requestedOrderId,
+                error: {
+                  code: "ORDER_IN_PROGRESS",
+                  message: "orderId is currently being processed by another request"
+                }
+              },
+              409
+            );
+          }
+          orderReservation = resv;
+        }
+
+        const verifier =
+          opts.verifier ?? createFacilitatorVerifier(opts.config, opts.fetchImpl);
+        const verification = await verifier(paymentHeader, requirement);
+        if (!verification.valid) {
+          await orderReservation?.abort();
+          return create402Response(requirement, verification.reason, challengeOpts);
+        }
+        paymentChannel = "x402";
+      }
+    }
+
+    const startedAtMs = Date.now();
+    let result: X402GatewayToolResult;
+    try {
+      result = await opts.executeTool(toolName, rawArgs, paymentChannel);
+      if (requestedOrderId && result.ok && !result.payload.order_id) {
+        result.payload.order_id = requestedOrderId;
+      }
+    } catch (err) {
+      await orderReservation?.abort();
+      throw err;
+    }
+    const latencyMs = Date.now() - startedAtMs;
+
+    try {
+      await opts.reliabilityIndex?.recordOutcome({
+        serviceId: opts.meta.serviceId,
+        dimension: `tool:${toolName}`,
+        ok: result.ok && result.payload.available !== false,
+        latencyMs
+      });
+    } catch {
+      // fail-open
+    }
+
+    const extraHeaders: Record<string, string> = {};
+    if (paymentChannel === "b2b_api_key") {
+      extraHeaders["X-Heimo-Auth"] = "b2b_api_key";
+      if (b2bKeyId) extraHeaders["X-Heimo-Key-Id"] = b2bKeyId;
+    }
+
+    const orderId =
+      requestedOrderId ??
+      (typeof result.payload.order_id === "string" ? result.payload.order_id : undefined);
+
+    if (paymentChannel === "x402" && (!result.ok || !result.billable)) {
+      await orderReservation?.abort();
+    }
+
+    let settledTxHash: string | undefined;
+    let didSettle = false;
+
+    if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
+      await orderReservation?.markSettling(result.payload);
+      const settler =
+        opts.settler ?? createFacilitatorSettler(opts.config, opts.fetchImpl);
+      const settlement = await settler(paymentHeader, requirement);
+
+      if (!settlement.settled) {
+        if (settlement.state === "unknown") {
+          await orderReservation?.markUnknown();
+          return settlementUnknownResponse(orderId, settlement.reason);
+        }
+        await orderReservation?.abort();
+        await result.onSettlementFailed?.(settlement.reason);
+        return create402Response(
+          requirement,
+          settlement.reason ?? "Payment settlement failed; tool result withheld"
+        );
+      }
+
+      didSettle = true;
+      settledTxHash = settlement.txHash;
+
+      try {
+        await orderReservation?.commit(result.payload, settlement.txHash);
+        await result.onSettlementConfirmed?.(settlement.txHash);
+      } catch (persistErr) {
+        console.warn("Receipt persistence degraded after settlement:", persistErr);
+        extraHeaders["X-Receipt-Persistence"] = "degraded";
+      }
+
+      Object.assign(
+        extraHeaders,
+        buildPaymentResponseHeaders({
+          settled: true,
+          txHash: settlement.txHash,
+          network: opts.config.network,
+          extensionResponses: settlement.extensionResponses
+        })
+      );
+
+      opts.telemetry?.record({
+        timestamp: new Date().toISOString(),
+        tool: toolName,
+        durationMs: latencyMs,
+        cacheHit: Boolean(result.payload.cached),
+        success: true,
+        paymentChannel: "x402",
+        amountUsd: toolEntry?.priceUsd ?? 0,
+        txHash: settlement.txHash
+      });
+
+      try {
+        await opts.metricsStore?.recordSettlement({
+          timestamp: new Date().toISOString(),
+          tool: toolName,
+          route: "mcp",
+          amountUsd: toolEntry?.priceUsd ?? 0,
+          txHash: settlement.txHash,
+          orderId,
+          network: toCaip2Network(opts.config.network),
+          cacheHit: Boolean(result.payload.cached)
+        });
+      } catch {
+        // fail-open
+      }
+    }
+
+    return jsonGatewayResponse(
+      {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(result.payload) }],
+          isError: !result.ok,
+          ...(paidViaNativeMcpMeta && didSettle
+            ? {
+                structuredContent: result.payload,
+                _meta: {
+                  "x402/payment-response": {
+                    success: true,
+                    transaction: settledTxHash ?? null,
+                    network: toCaip2Network(opts.config.network)
+                  }
+                }
+              }
+            : {})
+        }
+      },
+      200,
+      extraHeaders
+    );
+  }
+
+  return jsonGatewayResponse(
+    { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${rpc.method}` } },
+    404
+  );
 }

@@ -12,10 +12,13 @@ export const BASE_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const TRANSFER_TOPIC0 =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 export const INTERNAL_OPS_WALLET = "0x843438cbc5d26c18a25440e6d82e3ce97ba3e40c";
+export const DEFAULT_OWNED_WALLETS = Object.freeze([INTERNAL_OPS_WALLET, TARGET_WALLET]);
 
 export const PRIMARY_RPC_URL = "https://base-rpc.publicnode.com";
 export const FALLBACK_RPC_URL = "https://mainnet.base.org";
 export const DEFAULT_LOOKBACK_BLOCKS = 2_000_000;
+export const DEFAULT_LOG_CHUNK_SIZE = 20_000;
+export const MIN_LOG_CHUNK_SIZE = 1_000;
 export const STATE_REORG_OVERLAP_BLOCKS = 100;
 const USD_TO_EUR_APPROX = 0.92;
 
@@ -172,28 +175,192 @@ export function decodeUsdcTransferLog(log) {
   };
 }
 
+function isRpcRangeOrLimitError(err) {
+  const msg = String(err?.message ?? err ?? "").toLowerCase();
+  return (
+    msg.includes("range") ||
+    msg.includes("limit") ||
+    msg.includes("exceed") ||
+    msg.includes("too many") ||
+    msg.includes("more than") ||
+    msg.includes("block") ||
+    msg.includes("10000") ||
+    msg.includes("timeout") ||
+    msg.includes("413") ||
+    msg.includes("payload")
+  );
+}
+
+/**
+ * Scans incoming ERC-20 USDC Transfer logs to `wallet` across [fromBlock, toBlock]
+ * using chunked `eth_getLogs` with adaptive chunk splitting on RPC range/limit errors.
+ *
+ * @param {number} fromBlock
+ * @param {number} toBlock
+ * @param {{ call: (method: string, params: unknown[]) => Promise<any> }} rpc
+ * @param {{ wallet?: string; usdcContract?: string; initialChunkSize?: number; minChunkSize?: number }} [opts]
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export async function scanIncomingUsdcTransfers(fromBlock, toBlock, rpc, opts = {}) {
+  if (!Number.isInteger(fromBlock) || !Number.isInteger(toBlock) || toBlock < fromBlock) {
+    return [];
+  }
+
+  const wallet = opts.wallet ?? TARGET_WALLET;
+  const usdcContract = opts.usdcContract ?? BASE_USDC_ADDRESS;
+  const toTopic = padAddressTopic(wallet);
+  const minChunkSize = Math.max(1, opts.minChunkSize ?? MIN_LOG_CHUNK_SIZE);
+  let chunkSize = Math.max(minChunkSize, opts.initialChunkSize ?? DEFAULT_LOG_CHUNK_SIZE);
+
+  const logs = [];
+  const seenLogKeys = new Set();
+  let cursor = fromBlock;
+
+  while (cursor <= toBlock) {
+    const chunkEnd = Math.min(toBlock, cursor + chunkSize - 1);
+    try {
+      const batch = await rpc.call("eth_getLogs", [
+        {
+          fromBlock: toHexBlock(cursor),
+          toBlock: toHexBlock(chunkEnd),
+          address: usdcContract,
+          topics: [TRANSFER_TOPIC0, null, toTopic]
+        }
+      ]);
+      if (Array.isArray(batch)) {
+        for (const log of batch) {
+          const txHash = String(log?.transactionHash ?? "").toLowerCase();
+          const logIndex =
+            typeof log?.logIndex === "string"
+              ? Number.parseInt(log.logIndex, 16)
+              : Number(log?.logIndex ?? 0);
+          const key = `${txHash}::${logIndex}`;
+          if (!seenLogKeys.has(key)) {
+            seenLogKeys.add(key);
+            logs.push(log);
+          }
+        }
+      }
+      cursor = chunkEnd + 1;
+    } catch (err) {
+      if (chunkSize > minChunkSize && isRpcRangeOrLimitError(err)) {
+        chunkSize = Math.max(minChunkSize, Math.floor(chunkSize / 2));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return logs;
+}
+
+export function resolveOwnedWallets(ownedWalletsOpt) {
+  let rawList;
+  if (Array.isArray(ownedWalletsOpt) || ownedWalletsOpt instanceof Set) {
+    rawList = [...ownedWalletsOpt];
+  } else if (typeof process !== "undefined" && typeof process.env?.OWNED_WALLETS === "string" && process.env.OWNED_WALLETS.trim() !== "") {
+    rawList = process.env.OWNED_WALLETS.split(",");
+  } else {
+    rawList = DEFAULT_OWNED_WALLETS;
+  }
+
+  const normalized = new Set();
+  for (const addr of rawList) {
+    const trimmed = String(addr ?? "").trim().toLowerCase();
+    if (trimmed) {
+      normalized.add(trimmed);
+    }
+  }
+  return normalized;
+}
+
+const MATCHED_ORDER_OK_STATUSES = new Set(["settled", "paid", "completed", "confirmed"]);
+
+export function extractMatchedTxHashes(raw) {
+  const hashes = new Set();
+  if (!raw) {
+    return hashes;
+  }
+
+  const addHash = (val) => {
+    if (typeof val === "string" && val.trim() !== "") {
+      hashes.add(val.trim().toLowerCase());
+    }
+  };
+
+  if (raw instanceof Set) {
+    for (const item of raw) addHash(item);
+    return hashes;
+  }
+
+  const items = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw.txHashes)
+      ? raw.txHashes
+      : Array.isArray(raw.orders)
+        ? raw.orders
+        : [];
+
+  for (const item of items) {
+    if (typeof item === "string") {
+      addHash(item);
+    } else if (item && typeof item === "object") {
+      const status = typeof item.status === "string" ? item.status.trim().toLowerCase() : null;
+      if (status && !MATCHED_ORDER_OK_STATUSES.has(status)) {
+        continue;
+      }
+      addHash(item.txHash ?? item.tx_hash);
+    }
+  }
+
+  return hashes;
+}
+
 /**
  * Converts a decoded USDC transfer into a Section 9 Unified Event Ledger record.
  *
  * @param {ReturnType<typeof decodeUsdcTransferLog>} transfer
  * @param {string} blockTimestampIso
+ * @param {{ ownedWallets?: Iterable<string>; matchedOrderTxHashes?: Set<string> | Iterable<string> | null; requireMatchedOrder?: boolean }} [options]
  */
-export function transferToLedgerEvent(transfer, blockTimestampIso) {
+export function transferToLedgerEvent(transfer, blockTimestampIso, options = {}) {
   const fromLower = String(transfer.from).toLowerCase();
-  const isInternal = fromLower === INTERNAL_OPS_WALLET.toLowerCase();
+  const ownedSet = resolveOwnedWallets(options.ownedWallets);
+  const isInternal = ownedSet.has(fromLower);
   const eurValue =
     Math.round(transfer.amountUsd * USD_TO_EUR_APPROX * 1_000_000) / 1_000_000;
 
+  let eventType = "charge";
+  let reconciled;
+  if (isInternal) {
+    eventType = "internal_transfer";
+  } else if (options.requireMatchedOrder || (options.matchedOrderTxHashes !== undefined && options.matchedOrderTxHashes !== null)) {
+    const matchedSet =
+      options.matchedOrderTxHashes instanceof Set
+        ? options.matchedOrderTxHashes
+        : extractMatchedTxHashes(options.matchedOrderTxHashes ?? []);
+    const isMatched = matchedSet.has(String(transfer.txHash).toLowerCase());
+    eventType = isMatched ? "charge" : "unmatched_inflow";
+    reconciled = isMatched;
+  }
+
+  const isOpsWallet = fromLower === INTERNAL_OPS_WALLET.toLowerCase();
   const baseEvent = {
     order_id: `onchain-base-${transfer.txHash.slice(2, 14)}-${transfer.logIndex}`,
     channel: "x402_base_mainnet",
-    event_type: isInternal ? "internal_transfer" : "charge",
+    event_type: eventType,
     timestamp: blockTimestampIso,
     product_version: "0.4.3",
-    agent_id: isInternal ? "jarvis-agent-ops-0x8434" : "external-x402-buyer",
+    agent_id: isInternal
+      ? isOpsWallet
+        ? "jarvis-agent-ops-0x8434"
+        : "jarvis-owned-wallet"
+      : "external-x402-buyer",
     job_id: `onchain-base/${transfer.txHash}#${transfer.logIndex}`,
     client_pseudonym: isInternal
-      ? "internal_ops_wallet"
+      ? isOpsWallet
+        ? "internal_ops_wallet"
+        : "owned_wallet"
       : `ext_${fromLower.slice(2, 10)}`,
     payment_status: "settled",
     amount: transfer.amountUsd,
@@ -209,6 +376,9 @@ export function transferToLedgerEvent(transfer, blockTimestampIso) {
 
   if (!isInternal) {
     baseEvent.payer_wallet = fromLower;
+    if (reconciled !== undefined) {
+      baseEvent.reconciled = reconciled;
+    }
   }
 
   return validateLedgerEvent(baseEvent);
@@ -261,51 +431,62 @@ export async function syncOnChainSales(options = {}) {
       ? options.toBlock
       : latestBlock;
 
-  const balanceCalldata = encodeBalanceOfCalldata(wallet);
-  const getBalance = async (blockNumber) => {
-    const res = await rpc.call("eth_call", [
-      { to: usdcContract, data: balanceCalldata },
-      toHexBlock(blockNumber)
-    ]);
-    return BigInt(res);
-  };
+  const ownedWallets = resolveOwnedWallets(options.ownedWallets);
+  const knownOrdersPath =
+    options.knownOrdersPath ?? path.join(rootDir, "logs", "matched-orders.json");
+  const knownOrdersRaw = await readJsonIfExists(knownOrdersPath, null);
+  const orderMatchingActive =
+    options.matchedOrderTxHashes !== undefined ||
+    options.knownOrdersPath !== undefined ||
+    knownOrdersRaw !== null ||
+    Boolean(options.requireMatchedOrder);
 
-  const increaseBlocks = await findBalanceIncreaseBlocks(fromBlock, toBlock, getBalance);
-  const toTopic = padAddressTopic(wallet);
+  const matchedOrderTxHashes = orderMatchingActive
+    ? new Set([
+        ...extractMatchedTxHashes(knownOrdersRaw),
+        ...extractMatchedTxHashes(options.matchedOrderTxHashes)
+      ])
+    : null;
+
+  const logs = await scanIncomingUsdcTransfers(fromBlock, toBlock, rpc, {
+    wallet,
+    usdcContract,
+    initialChunkSize: options.chunkSize,
+    minChunkSize: options.minChunkSize
+  });
+
   const blockTimestampCache = new Map();
+  const increaseBlockSet = new Set();
   const newEvents = [];
 
-  for (const blockNumber of increaseBlocks) {
-    const blockHex = toHexBlock(blockNumber);
-    const logs = await rpc.call("eth_getLogs", [
-      {
-        fromBlock: blockHex,
-        toBlock: blockHex,
-        address: usdcContract,
-        topics: [TRANSFER_TOPIC0, null, toTopic]
-      }
-    ]);
-
-    if (!Array.isArray(logs) || logs.length === 0) {
+  for (const log of logs) {
+    const decoded = decodeUsdcTransferLog(log);
+    if (decoded.to !== wallet.toLowerCase()) {
       continue;
     }
 
-    let blockTimestampIso = blockTimestampCache.get(blockNumber);
+    increaseBlockSet.add(decoded.blockNumber);
+    let blockTimestampIso = blockTimestampCache.get(decoded.blockNumber);
     if (!blockTimestampIso) {
-      const blockObj = await rpc.call("eth_getBlockByNumber", [blockHex, false]);
+      const blockObj = await rpc.call("eth_getBlockByNumber", [
+        toHexBlock(decoded.blockNumber),
+        false
+      ]);
       const tsSeconds = Number.parseInt(blockObj.timestamp, 16);
       blockTimestampIso = new Date(tsSeconds * 1000).toISOString();
-      blockTimestampCache.set(blockNumber, blockTimestampIso);
+      blockTimestampCache.set(decoded.blockNumber, blockTimestampIso);
     }
 
-    for (const log of logs) {
-      const decoded = decodeUsdcTransferLog(log);
-      if (decoded.to !== wallet.toLowerCase()) {
-        continue;
-      }
-      newEvents.push(transferToLedgerEvent(decoded, blockTimestampIso));
-    }
+    newEvents.push(
+      transferToLedgerEvent(decoded, blockTimestampIso, {
+        ownedWallets,
+        matchedOrderTxHashes,
+        requireMatchedOrder: orderMatchingActive
+      })
+    );
   }
+
+  const increaseBlocks = [...increaseBlockSet].sort((a, b) => a - b);
 
   const existingEvents = await readJsonIfExists(ledgerPath, []);
   const { deduplicated, duplicatesRemoved } = deduplicateEventsWithStats([

@@ -1,14 +1,13 @@
 import {
-  buildBazaarExtension,
-  buildPaymentResponseHeaders,
-  buildX402Requirement,
   CloudflareKvCache,
   ConsoleJsonTelemetry,
-  create402Response,
-  createFacilitatorSettler,
-  createFacilitatorVerifier,
-  extractX402Header,
+  type D1DatabaseLike,
+  D1OrderReceiptStore,
+  D1ReliabilityIndexStore,
+  D1SettlementMetricsStore,
+  handleMcpJsonRpcRoute,
   handleX402GatewayRoute,
+  InMemoryD1Database,
   isValidRecipientAddress,
   type KvNamespaceLike,
   KvReliabilityIndexStore,
@@ -20,6 +19,7 @@ import {
   toCaip2Network,
   X402_CORS_HEADERS,
   type X402Config,
+  type X402GatewayRouteOptions,
   type X402GatewayServiceMeta,
   type X402GatewayToolSpec,
   type X402Settler,
@@ -68,6 +68,9 @@ function getGatewayTools(): X402GatewayToolSpec[] {
 export interface WorkerEnv {
   CACHE_KV?: KvNamespaceLike;
   METRICS_KV?: KvNamespaceLike;
+  COMMERCE_DB?: D1DatabaseLike;
+  BUILD_SHA?: string;
+  POLICY_VERSION?: string;
   METRICS_ADMIN_TOKEN?: string;
   B2B_API_KEYS?: string;
   X402_ENABLED?: string;
@@ -85,9 +88,12 @@ export interface WorkerDeps {
   settler?: X402Settler;
   telemetry?: TelemetrySink;
   metricsStore?: SettlementMetricsStore;
+  d1?: D1DatabaseLike;
 }
 
 const fallbackCache = new MemoryTtlCache({ maxEntries: 500 });
+const fallbackD1 = new InMemoryD1Database();
+const fallbackOrderStore = new D1OrderReceiptStore(fallbackD1);
 
 function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -114,12 +120,22 @@ export async function handleWorkerRequest(
   const url = new URL(request.url);
   const x402Config = getX402Config(env);
   const telemetry = deps.telemetry ?? new ConsoleJsonTelemetry();
+  const d1 = deps.d1 ?? env.COMMERCE_DB;
+  const orderStore = d1 ? new D1OrderReceiptStore(d1) : fallbackOrderStore;
   const metricsStore =
     deps.metricsStore ??
-    (env.METRICS_KV ? new KvSettlementMetricsStore(env.METRICS_KV, SERVICE_META.serviceId) : undefined);
-  const reliabilityIndex = env.METRICS_KV ? new KvReliabilityIndexStore(env.METRICS_KV) : undefined;
+    (d1
+      ? new D1SettlementMetricsStore(d1, SERVICE_META.serviceId)
+      : env.METRICS_KV
+        ? new KvSettlementMetricsStore(env.METRICS_KV, SERVICE_META.serviceId)
+        : undefined);
+  const reliabilityIndex = d1
+    ? new D1ReliabilityIndexStore(d1)
+    : env.METRICS_KV
+      ? new KvReliabilityIndexStore(env.METRICS_KV)
+      : undefined;
 
-  const gatewayRes = await handleX402GatewayRoute(request, {
+  const gatewayOpts: X402GatewayRouteOptions = {
     meta: SERVICE_META,
     config: x402Config,
     tools: getGatewayTools(),
@@ -129,8 +145,10 @@ export async function handleWorkerRequest(
     telemetry,
     metricsStore,
     metricsAdminToken: env.METRICS_ADMIN_TOKEN,
-    b2bAuth: { kv: env.METRICS_KV, envKeysCsv: env.B2B_API_KEYS },
+    b2bAuth: { kv: env.METRICS_KV, d1, envKeysCsv: env.B2B_API_KEYS },
     reliabilityIndex,
+    d1,
+    orderStore,
     executeTool: async (toolName, args, paymentChannel) => {
       const ctx: VatValidatorContext = {
         cache: env.CACHE_KV ? new CloudflareKvCache(env.CACHE_KV) : fallbackCache,
@@ -141,8 +159,13 @@ export async function handleWorkerRequest(
         paymentChannel
       });
     }
-  });
+  };
+
+  const gatewayRes = await handleX402GatewayRoute(request, gatewayOpts);
   if (gatewayRes) return gatewayRes;
+
+  const mcpRes = await handleMcpJsonRpcRoute(request, gatewayOpts);
+  if (mcpRes) return mcpRes;
 
 const VAT_LANDING_HTML = `<!doctype html>
 <html lang="en">
@@ -243,6 +266,8 @@ const VAT_LANDING_HTML = `<!doctype html>
       status: "ok",
       service: "nordic-vat-einvoice-mcp",
       version: SERVICE_VERSION,
+      build_sha: env.BUILD_SHA ?? "dev",
+      policy_version: env.POLICY_VERSION ?? "2026-12-17-a2a-v2",
       payment: {
         protocol: "x402",
         x402Version: 2,
@@ -271,163 +296,6 @@ const VAT_LANDING_HTML = `<!doctype html>
       payment: { protocol: "x402", currency: "USDC", network: x402Config.network },
       tools: VAT_EINVOICE_TOOLS.map((t) => ({ name: t.name, priceUsd: t.priceUsd, description: t.description }))
     });
-  }
-
-  if (request.method === "POST" && url.pathname === "/mcp") {
-    let rpc: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
-    try {
-      rpc = (await request.json()) as typeof rpc;
-    } catch {
-      return jsonResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
-    }
-
-    const id = rpc.id ?? null;
-    if (rpc.method === "initialize") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: "2025-03-26",
-          capabilities: { tools: {} },
-          serverInfo: { name: "nordic-vat-einvoice-mcp", version: SERVICE_VERSION }
-        }
-      });
-    }
-    if (rpc.method === "ping") return jsonResponse({ jsonrpc: "2.0", id, result: {} });
-    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (rpc.method === "tools/list") {
-      return jsonResponse({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          tools: VAT_EINVOICE_TOOLS.map((t) => {
-            const annotations = (t as { annotations?: Record<string, unknown> }).annotations;
-            return {
-              name: t.name,
-              description: t.description,
-              inputSchema: t.jsonSchema,
-              ...(annotations ? { annotations } : {})
-            };
-          })
-        }
-      });
-    }
-
-    if (rpc.method === "tools/call") {
-      const toolName = String(rpc.params?.name ?? "");
-      const toolArgs = rpc.params?.arguments ?? {};
-      const toolEntry = VAT_EINVOICE_TOOLS.find((t) => t.name === toolName);
-      const telemetry = deps.telemetry ?? new ConsoleJsonTelemetry();
-
-      let paymentChannel: "free" | "x402" | "disabled_dev" =
-        !toolEntry || toolEntry.priceUsd === 0 ? "free" : "disabled_dev";
-      let paymentHeader: string | null = null;
-      let requirement: ReturnType<typeof buildX402Requirement> | null = null;
-
-      if (toolEntry && toolEntry.priceUsd > 0 && x402Config.enabled) {
-        if (!isValidRecipientAddress(x402Config.recipientAddress)) {
-          return jsonResponse(
-            {
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32002, message: "x402 recipientAddress is not configured (zero address)" }
-            },
-            503
-          );
-        }
-        const bazaar = buildBazaarExtension({
-          inputSchema: toolEntry.jsonSchema as Record<string, unknown>,
-          exampleInput: TOOL_EXAMPLES[toolEntry.name] ?? {}
-        });
-        const challengeOpts = {
-          resourceUrl: url.toString(),
-          description: toolEntry.description,
-          serviceName: SERVICE_META.serviceName,
-          tags: SERVICE_META.tags,
-          bazaar
-        };
-        requirement = buildX402Requirement({
-          config: x402Config,
-          priceUsd: toolEntry.priceUsd,
-          resource: url.toString(),
-          description: `Execute ${toolEntry.name}`
-        });
-        paymentHeader = extractX402Header(request.headers);
-        if (!paymentHeader) return create402Response(requirement, undefined, challengeOpts);
-        const verifier =
-          deps.verifier ?? createFacilitatorVerifier(x402Config, deps.fetchImpl);
-        const verification = await verifier(paymentHeader, requirement);
-        if (!verification.valid) return create402Response(requirement, verification.reason, challengeOpts);
-        paymentChannel = "x402";
-      }
-
-      const ctx: VatValidatorContext = {
-        cache: env.CACHE_KV ? new CloudflareKvCache(env.CACHE_KV) : fallbackCache,
-        fetchImpl: deps.fetchImpl
-      };
-      const result = await executeVatTool(toolName, toolArgs, ctx, {
-        telemetry: paymentChannel === "x402" ? undefined : telemetry,
-        paymentChannel
-      });
-
-      const extraHeaders: Record<string, string> = {};
-      if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
-        const settler =
-          deps.settler ?? createFacilitatorSettler(x402Config, deps.fetchImpl);
-        const settlement = await settler(paymentHeader, requirement);
-        if (!settlement.settled) {
-          return create402Response(
-            requirement,
-            settlement.reason ?? "Payment settlement failed; tool result withheld"
-          );
-        }
-        Object.assign(
-          extraHeaders,
-          buildPaymentResponseHeaders({
-            settled: true,
-            txHash: settlement.txHash,
-            network: x402Config.network,
-            extensionResponses: settlement.extensionResponses
-          })
-        );
-        telemetry.record({
-          timestamp: new Date().toISOString(),
-          tool: toolName,
-          durationMs: 0,
-          cacheHit: Boolean(result.payload.cached),
-          success: true,
-          paymentChannel: "x402",
-          amountUsd: toolEntry?.priceUsd ?? 0,
-          txHash: settlement.txHash
-        });
-        try {
-          await metricsStore?.recordSettlement({
-            timestamp: new Date().toISOString(),
-            tool: toolName,
-            route: "mcp",
-            amountUsd: toolEntry?.priceUsd ?? 0,
-            txHash: settlement.txHash,
-            orderId: typeof result.payload.order_id === "string" ? result.payload.order_id : undefined,
-            network: toCaip2Network(x402Config.network),
-            cacheHit: Boolean(result.payload.cached)
-          });
-        } catch {
-          // Fail-open
-        }
-      }
-
-      return jsonResponse(
-        {
-          jsonrpc: "2.0",
-          id,
-          result: { content: [{ type: "text", text: JSON.stringify(result.payload) }], isError: !result.ok }
-        },
-        200,
-        extraHeaders
-      );
-    }
-
-    return jsonResponse({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }, 404);
   }
 
   return jsonResponse({ error: "Not found" }, 404);

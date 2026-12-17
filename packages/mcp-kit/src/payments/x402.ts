@@ -125,6 +125,7 @@ export interface X402VerifyResult {
 
 export interface X402SettleResult {
   settled: boolean;
+  state?: "settled" | "failed" | "unknown";
   txHash?: string;
   reason?: string;
   extensionResponses?: Record<string, unknown>;
@@ -294,6 +295,79 @@ export function buildBazaarExtension(opts: {
   };
 }
 
+export function buildMcpBazaarExtension(opts: {
+  toolName: string;
+  inputSchema: Record<string, unknown>;
+  exampleInput: Record<string, unknown>;
+  exampleOutput?: Record<string, unknown>;
+}): X402BazaarExtension {
+  const exampleOutput = opts.exampleOutput ?? { ok: true };
+  return {
+    info: {
+      input: {
+        type: "http",
+        method: "POST",
+        bodyType: "json",
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: opts.toolName,
+            arguments: opts.exampleInput
+          }
+        }
+      },
+      output: {
+        type: "json",
+        example: exampleOutput
+      }
+    },
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      required: ["input"],
+      properties: {
+        input: {
+          type: "object",
+          required: ["type", "method", "bodyType", "body"],
+          properties: {
+            type: { type: "string", const: "http" },
+            method: { type: "string", const: "POST" },
+            bodyType: { type: "string", const: "json" },
+            body: {
+              type: "object",
+              required: ["jsonrpc", "method", "params"],
+              properties: {
+                jsonrpc: { type: "string", const: "2.0" },
+                id: { type: ["string", "number", "null"] },
+                method: { type: "string", const: "tools/call" },
+                params: {
+                  type: "object",
+                  required: ["name", "arguments"],
+                  properties: {
+                    name: { type: "string", const: opts.toolName },
+                    arguments: opts.inputSchema
+                  }
+                }
+              }
+            }
+          },
+          additionalProperties: false
+        },
+        output: {
+          type: "object",
+          required: ["type"],
+          properties: {
+            type: { type: "string", const: "json" },
+            example: { type: "object" }
+          }
+        }
+      }
+    }
+  };
+}
+
 export function create402Response(
   requirement: X402PaymentRequirement,
   reason?: string,
@@ -386,6 +460,63 @@ export function decodePaymentPayload(paymentHeader: string): Record<string, unkn
     }
   }
   return decodeBase64Json(trimmed);
+}
+
+async function sha256HexLocal(input: string): Promise<string> {
+  const encoded = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function extractPayerFromPaymentHeader(paymentHeader: string): Promise<string> {
+  const decoded = decodePaymentPayload(paymentHeader);
+  if (decoded) {
+    const payload =
+      decoded.payload && typeof decoded.payload === "object" && !Array.isArray(decoded.payload)
+        ? (decoded.payload as Record<string, unknown>)
+        : null;
+    const authorization =
+      payload?.authorization &&
+      typeof payload.authorization === "object" &&
+      !Array.isArray(payload.authorization)
+        ? (payload.authorization as Record<string, unknown>)
+        : null;
+
+    const candidate =
+      authorization?.from ?? payload?.from ?? decoded.payer ?? decoded.from ?? null;
+    if (typeof candidate === "string" && candidate.trim() !== "") {
+      return candidate.trim().toLowerCase();
+    }
+  }
+  const digest = await sha256HexLocal(paymentHeader);
+  return `token:${digest.slice(0, 16)}`;
+}
+
+export async function extractPaymentNonceHash(paymentHeader: string): Promise<string> {
+  const decoded = decodePaymentPayload(paymentHeader);
+  if (decoded) {
+    const payload =
+      decoded.payload && typeof decoded.payload === "object" && !Array.isArray(decoded.payload)
+        ? (decoded.payload as Record<string, unknown>)
+        : null;
+    const authorization =
+      payload?.authorization &&
+      typeof payload.authorization === "object" &&
+      !Array.isArray(payload.authorization)
+        ? (payload.authorization as Record<string, unknown>)
+        : null;
+
+    const nonce = authorization?.nonce;
+    if (typeof nonce === "string" && nonce.trim() !== "") {
+      return sha256HexLocal(nonce.trim());
+    }
+    if (typeof nonce === "number" && Number.isFinite(nonce)) {
+      return sha256HexLocal(String(nonce));
+    }
+  }
+  return sha256HexLocal(paymentHeader);
 }
 
 export type X402FacilitatorTarget =
@@ -488,6 +619,7 @@ export function createFacilitatorSettler(
     if (!paymentPayload) {
       return {
         settled: false,
+        state: "failed",
         reason: "Invalid PAYMENT-SIGNATURE / X-PAYMENT header: expected base64-encoded JSON paymentPayload"
       };
     }
@@ -517,24 +649,37 @@ export function createFacilitatorSettler(
       });
       if (!res.ok) {
         const snippet = sanitizeHttpErrorSnippet(await res.text().catch(() => ""));
+        const state = res.status >= 500 ? "unknown" : "failed";
         return {
           settled: false,
+          state,
           reason: snippet
             ? `Facilitator settle HTTP ${res.status}: ${snippet}`
             : `Facilitator settle HTTP ${res.status}`
         };
       }
-      const data = (await res.json()) as {
+      let data: {
         success?: boolean;
         transaction?: string;
         txHash?: string;
         errorReason?: string;
         extensions?: Record<string, unknown>;
       };
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        return {
+          settled: false,
+          state: "unknown",
+          reason: "Facilitator settle returned malformed JSON"
+        };
+      }
       const extHeader = res.headers.get("extension-responses");
       const decodedExt = extHeader ? decodeBase64Json(extHeader) ?? undefined : undefined;
+      const settled = Boolean(data?.success);
       return {
-        settled: Boolean(data.success),
+        settled,
+        state: settled ? "settled" : "failed",
         txHash: data.transaction ?? data.txHash,
         reason: data.errorReason,
         extensionResponses: data.extensions ?? decodedExt
@@ -542,6 +687,7 @@ export function createFacilitatorSettler(
     } catch (err) {
       return {
         settled: false,
+        state: "unknown",
         reason: err instanceof Error ? err.message : "Facilitator settlement error"
       };
     }

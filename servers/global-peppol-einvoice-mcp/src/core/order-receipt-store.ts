@@ -1,21 +1,36 @@
-import type { CacheStore } from "@jarvis-marketplace/mcp-kit";
+import { CloudflareKvCache, type CacheStore } from "@jarvis-marketplace/mcp-kit";
 
 export interface SettledOrderReceipt {
   status?: "settled";
   orderId: string;
   fingerprint: string;
+  payerScope?: string;
+  paymentNonceHash?: string;
   txHash?: string;
   settledAt: string;
   payload: Record<string, unknown>;
 }
 
 export interface PendingOrderRecord {
-  status: "pending";
+  status: "pending" | "settling";
   orderId: string;
   fingerprint: string;
+  payerScope?: string;
+  paymentNonceHash?: string;
   reservationId: string;
+  preparedPayload?: Record<string, unknown>;
   createdAt: string;
   expiresAt: string;
+}
+
+export interface SettlementUnknownOrderRecord {
+  status: "settlement_unknown";
+  orderId: string;
+  fingerprint: string;
+  payerScope?: string;
+  paymentNonceHash?: string;
+  reservationId: string;
+  updatedAt: string;
 }
 
 export interface AbortedOrderRecord {
@@ -26,14 +41,21 @@ export interface AbortedOrderRecord {
   abortedAt: string;
 }
 
-type OrderStoreRecord = SettledOrderReceipt | PendingOrderRecord | AbortedOrderRecord;
+type OrderStoreRecord =
+  | SettledOrderReceipt
+  | PendingOrderRecord
+  | SettlementUnknownOrderRecord
+  | AbortedOrderRecord;
 
 type PendingResolution =
   | { status: "settled"; receipt: SettledOrderReceipt }
+  | { status: "settlement_unknown"; existing: SettlementUnknownOrderRecord }
   | { status: "aborted" };
 
 interface PendingOrderHandle {
   fingerprint: string;
+  payerScope?: string;
+  paymentNonceHash?: string;
   reservationId: string;
   promise: Promise<PendingResolution>;
   resolve: (outcome: PendingResolution) => void;
@@ -46,29 +68,61 @@ export type OrderReservationResult =
   | {
       status: "reserved";
       reservationId: string;
+      markSettling: (preparedPayload: Record<string, unknown>) => Promise<void>;
       commit: (payload: Record<string, unknown>, txHash?: string) => Promise<void>;
+      markUnknown: () => Promise<void>;
       abort: () => Promise<void>;
     };
 
-const SHARED_IN_FLIGHT = new WeakMap<CacheStore, Map<string, PendingOrderHandle>>();
+export type OrderReservationResultV2 =
+  | OrderReservationResult
+  | { status: "payer_mismatch" }
+  | { status: "settlement_unknown"; existing: SettlementUnknownOrderRecord };
+
+const SHARED_IN_FLIGHT = new WeakMap<object, Map<string, PendingOrderHandle>>();
+
+function getBackingStoreKey(cache: CacheStore): object {
+  const withBacking = cache as CacheStore & { backingStore?: object };
+  return withBacking.backingStore ?? cache;
+}
 
 function getSharedInFlightMap(cache: CacheStore): Map<string, PendingOrderHandle> {
-  let map = SHARED_IN_FLIGHT.get(cache);
+  const keyStore = getBackingStoreKey(cache);
+  let map = SHARED_IN_FLIGHT.get(keyStore);
   if (!map) {
     map = new Map<string, PendingOrderHandle>();
-    SHARED_IN_FLIGHT.set(cache, map);
+    SHARED_IN_FLIGHT.set(keyStore, map);
   }
   return map;
 }
 
+function matchesPayerScope(
+  existing: { payerScope?: string; paymentNonceHash?: string },
+  payerScope?: string,
+  paymentNonceHash?: string
+): boolean {
+  if (!payerScope && !existing.payerScope) return true;
+  if (payerScope && existing.payerScope && existing.payerScope === payerScope) return true;
+  if (paymentNonceHash && existing.paymentNonceHash && existing.paymentNonceHash === paymentNonceHash) {
+    return true;
+  }
+  return !existing.payerScope;
+}
+
 function isSettledRecord(rec: OrderStoreRecord | null): rec is SettledOrderReceipt {
   if (!rec) return false;
-  if (rec.status === "pending" || rec.status === "aborted") return false;
+  if (rec.status === "pending" || rec.status === "settling" || rec.status === "settlement_unknown" || rec.status === "aborted") {
+    return false;
+  }
   return "settledAt" in rec && "payload" in rec;
 }
 
+function isUnknownRecord(rec: OrderStoreRecord | null): rec is SettlementUnknownOrderRecord {
+  return Boolean(rec && rec.status === "settlement_unknown");
+}
+
 function isActivePendingRecord(rec: OrderStoreRecord | null, nowMs = Date.now()): rec is PendingOrderRecord {
-  if (!rec || rec.status !== "pending") return false;
+  if (!rec || (rec.status !== "pending" && rec.status !== "settling")) return false;
   const expiresMs = Date.parse(rec.expiresAt);
   return Number.isFinite(expiresMs) && expiresMs > nowMs;
 }
@@ -117,21 +171,38 @@ export class PeppolOrderReceiptStore {
   }
 
   async reserveOrder(orderId: string, fingerprint: string): Promise<OrderReservationResult> {
+    const res = await this.reserveOrderV2(orderId, fingerprint);
+    if (res.status === "payer_mismatch") return { status: "conflict" };
+    if (res.status === "settlement_unknown") return { status: "in_progress" };
+    return res;
+  }
+
+  async reserveOrderV2(
+    orderId: string,
+    fingerprint: string,
+    opts: { payerScope?: string; paymentNonceHash?: string } = {}
+  ): Promise<OrderReservationResultV2> {
     const existingInFlight = this.inFlight.get(orderId);
     if (existingInFlight) {
       if (existingInFlight.fingerprint !== fingerprint) {
         return { status: "conflict" };
       }
+      if (!matchesPayerScope(existingInFlight, opts.payerScope, opts.paymentNonceHash)) {
+        return { status: "payer_mismatch" };
+      }
       const outcome = await existingInFlight.promise;
       if (outcome.status === "settled") {
         return { status: "settled", receipt: outcome.receipt };
       }
+      if (outcome.status === "settlement_unknown") {
+        return { status: "settlement_unknown", existing: outcome.existing };
+      }
       // Prior holder aborted; fall through to attempt a fresh reservation.
-      return this.reserveOrder(orderId, fingerprint);
+      return this.reserveOrderV2(orderId, fingerprint, opts);
     }
 
     // Create and register the in-flight handle synchronously BEFORE any await
-    // so concurrent callers on the same CacheStore observe it immediately.
+    // so concurrent callers on the same backing store observe it immediately.
     const reservationId = `res_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
     let resolveHandle!: (outcome: PendingResolution) => void;
     const promise = new Promise<PendingResolution>((resolve) => {
@@ -139,6 +210,8 @@ export class PeppolOrderReceiptStore {
     });
     const handle: PendingOrderHandle = {
       fingerprint,
+      payerScope: opts.payerScope,
+      paymentNonceHash: opts.paymentNonceHash,
       reservationId,
       promise,
       resolve: resolveHandle
@@ -161,13 +234,31 @@ export class PeppolOrderReceiptStore {
         if (existing.fingerprint !== fingerprint) {
           return { status: "conflict" };
         }
+        if (!matchesPayerScope(existing, opts.payerScope, opts.paymentNonceHash)) {
+          return { status: "payer_mismatch" };
+        }
         return { status: "settled", receipt: existing };
+      }
+
+      if (isUnknownRecord(existing)) {
+        releaseHandle({ status: "settlement_unknown", existing });
+        if (existing.fingerprint !== fingerprint) {
+          return { status: "conflict" };
+        }
+        if (!matchesPayerScope(existing, opts.payerScope, opts.paymentNonceHash)) {
+          return { status: "payer_mismatch" };
+        }
+        return { status: "settlement_unknown", existing };
       }
 
       if (isActivePendingRecord(existing)) {
         if (existing.fingerprint !== fingerprint) {
           releaseHandle({ status: "aborted" });
           return { status: "conflict" };
+        }
+        if (!matchesPayerScope(existing, opts.payerScope, opts.paymentNonceHash)) {
+          releaseHandle({ status: "aborted" });
+          return { status: "payer_mismatch" };
         }
         // Another instance bound to a separate CacheStore wrapper holds the pending lock;
         // poll briefly with short backoff for settlement completion.
@@ -180,6 +271,10 @@ export class PeppolOrderReceiptStore {
             return polled.fingerprint === fingerprint
               ? { status: "settled", receipt: polled }
               : { status: "conflict" };
+          }
+          if (isUnknownRecord(polled)) {
+            releaseHandle({ status: "settlement_unknown", existing: polled });
+            return { status: "settlement_unknown", existing: polled };
           }
           if (!isActivePendingRecord(polled)) {
             break;
@@ -197,6 +292,8 @@ export class PeppolOrderReceiptStore {
         status: "pending",
         orderId,
         fingerprint,
+        payerScope: opts.payerScope,
+        paymentNonceHash: opts.paymentNonceHash,
         reservationId,
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + this.pendingLockTtlSeconds * 1000).toISOString()
@@ -207,6 +304,15 @@ export class PeppolOrderReceiptStore {
       return {
         status: "reserved",
         reservationId,
+        markSettling: async (preparedPayload: Record<string, unknown>) => {
+          if (finalized) return;
+          const settlingRecord: PendingOrderRecord = {
+            ...pendingRecord,
+            status: "settling",
+            preparedPayload
+          };
+          await this.cache.set(key, settlingRecord, this.pendingLockTtlSeconds);
+        },
         commit: async (payload: Record<string, unknown>, txHash?: string) => {
           if (finalized) return;
           finalized = true;
@@ -214,12 +320,29 @@ export class PeppolOrderReceiptStore {
             status: "settled",
             orderId,
             fingerprint,
+            payerScope: opts.payerScope,
+            paymentNonceHash: opts.paymentNonceHash,
             txHash,
             settledAt: new Date().toISOString(),
             payload
           };
           await this.cache.set(key, receipt, this.ttlSeconds);
           releaseHandle({ status: "settled", receipt });
+        },
+        markUnknown: async () => {
+          if (finalized) return;
+          finalized = true;
+          const unknownRecord: SettlementUnknownOrderRecord = {
+            status: "settlement_unknown",
+            orderId,
+            fingerprint,
+            payerScope: opts.payerScope,
+            paymentNonceHash: opts.paymentNonceHash,
+            reservationId,
+            updatedAt: new Date().toISOString()
+          };
+          await this.cache.set(key, unknownRecord, this.ttlSeconds);
+          releaseHandle({ status: "settlement_unknown", existing: unknownRecord });
         },
         abort: async () => {
           if (finalized) return;

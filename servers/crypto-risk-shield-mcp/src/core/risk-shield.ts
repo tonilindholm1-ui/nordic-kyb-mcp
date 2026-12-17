@@ -1,3 +1,4 @@
+import { ToolError } from "@jarvis-marketplace/mcp-kit";
 import { z } from "zod";
 import type { ExchangePerpFeed } from "../providers/exchanges.js";
 
@@ -57,7 +58,12 @@ export function classifyCrowdingRegime(avg8hPct: number): CrowdingRegime {
   return "NEUTRAL";
 }
 
-export function computeFundingAndOiSnapshot(symbol: string, feeds: ExchangePerpFeed[], cached: boolean) {
+export function computeFundingAndOiSnapshot(
+  symbol: string,
+  feeds: ExchangePerpFeed[],
+  cached: boolean,
+  observedAt?: string
+) {
   const prices = feeds.map((f) => f.markPriceUsd);
   const fundings = feeds.map((f) => f.fundingRate8hPct);
   const medianMarkPriceUsd = Math.round(median(prices) * 10000) / 10000;
@@ -68,6 +74,23 @@ export function computeFundingAndOiSnapshot(symbol: string, feeds: ExchangePerpF
   const maxF = Math.max(...fundings);
   const fundingSpreadBps = Math.round((maxF - minF) * 100 * 100) / 100;
   const totalObservedOiUsd = feeds.reduce((s, f) => s + (f.openInterestUsd ?? 0), 0);
+
+  const servedAt = new Date().toISOString();
+  const sourceObservedAt =
+    observedAt ?? feeds.find((f) => typeof f.observedAt === "string")?.observedAt ?? servedAt;
+  const observedMs = Date.parse(sourceObservedAt);
+  const servedMs = Date.parse(servedAt);
+  const cacheAgeSeconds =
+    Number.isFinite(observedMs) && Number.isFinite(servedMs)
+      ? Math.max(0, Math.round((servedMs - observedMs) / 1000))
+      : 0;
+
+  const dataQualityNotes: string[] = [];
+  if (feeds.some((f) => f.exchange === "deribit")) {
+    dataQualityNotes.push(
+      "Deribit get_book_summary_by_instrument open_interest reflects an official 8-hour lag."
+    );
+  }
 
   return {
     ok: true as const,
@@ -82,7 +105,11 @@ export function computeFundingAndOiSnapshot(symbol: string, feeds: ExchangePerpF
     sources_count: feeds.length,
     data_sources: feeds,
     cached,
-    checked_at: new Date().toISOString()
+    source_observed_at: sourceObservedAt,
+    served_at: servedAt,
+    cache_age_seconds: cacheAgeSeconds,
+    data_quality_notes: dataQualityNotes,
+    checked_at: servedAt
   };
 }
 
@@ -90,7 +117,28 @@ export function evaluatePositionLiquidationRisk(
   input: z.infer<typeof PositionRiskInputSchema>,
   snapshot: ReturnType<typeof computeFundingAndOiSnapshot>
 ) {
-  const entryPrice = input.entryPriceUsd ?? snapshot.median_mark_price_usd;
+  const markPrice = snapshot.median_mark_price_usd;
+  const entryPrice = input.entryPriceUsd ?? markPrice;
+
+  if (input.stopLossPriceUsd !== undefined) {
+    if (input.side === "LONG" && input.stopLossPriceUsd >= entryPrice) {
+      throw new ToolError({
+        code: "INVALID_INPUT",
+        message: "Invalid LONG stopLossPriceUsd: must be strictly below entryPriceUsd.",
+        recoveryHint: "Set stopLossPriceUsd below entryPriceUsd for LONG positions.",
+        retryable: false
+      });
+    }
+    if (input.side === "SHORT" && input.stopLossPriceUsd <= entryPrice) {
+      throw new ToolError({
+        code: "INVALID_INPUT",
+        message: "Invalid SHORT stopLossPriceUsd: must be strictly above entryPriceUsd.",
+        recoveryHint: "Set stopLossPriceUsd above entryPriceUsd for SHORT positions.",
+        retryable: false
+      });
+    }
+  }
+
   const mmr = 0.005; // 0.5% conservative maintenance margin buffer
   const marginFraction = Math.max(0.005, 1 / input.leverage - mmr);
   const estLiqPrice =
@@ -98,8 +146,22 @@ export function evaluatePositionLiquidationRisk(
       ? Math.max(0, entryPrice * (1 - marginFraction))
       : entryPrice * (1 + marginFraction);
 
-  const distToLiqPct =
+  const entryToLiqPct =
     Math.round((Math.abs(entryPrice - estLiqPrice) / entryPrice) * 10000) / 100;
+
+  const rawLiveDistPct =
+    input.side === "LONG"
+      ? markPrice <= estLiqPrice
+        ? 0
+        : ((markPrice - estLiqPrice) / markPrice) * 100
+      : markPrice >= estLiqPrice
+        ? 0
+        : ((estLiqPrice - markPrice) / markPrice) * 100;
+  const distToLiqPct = Math.round(rawLiveDistPct * 100) / 100;
+  const isImminentOrPast =
+    distToLiqPct <= 0 ||
+    (input.side === "LONG" && markPrice <= estLiqPrice) ||
+    (input.side === "SHORT" && markPrice >= estLiqPrice);
 
   let stopLossRiskPct: number | null = null;
   if (input.stopLossPriceUsd) {
@@ -120,6 +182,7 @@ export function evaluatePositionLiquidationRisk(
   const funding7dUsd = Math.round(funding24hUsd * 7 * 100) / 100;
 
   const warnings: string[] = [];
+  if (isImminentOrPast) warnings.push("IMMINENT_OR_PAST_LIQUIDATION");
   if (distToLiqPct < 8) warnings.push("TIGHT_LIQUIDATION_DISTANCE_LT_8PCT");
   if (stopLossRiskPct !== null && stopLossRiskPct > input.maxAccountRiskPct) {
     warnings.push("EXCEEDS_MAX_ACCOUNT_RISK_CAP");
@@ -136,6 +199,7 @@ export function evaluatePositionLiquidationRisk(
 
   let verdict: "ALLOW" | "REDUCE_SIZE" | "BLOCK" = "ALLOW";
   if (
+    isImminentOrPast ||
     (stopLossRiskPct !== null && stopLossRiskPct > input.maxAccountRiskPct * 1.5) ||
     distToLiqPct < 4
   ) {
@@ -157,8 +221,9 @@ export function evaluatePositionLiquidationRisk(
     side: input.side,
     risk_verdict: verdict,
     entry_price_usd: entryPrice,
-    median_mark_price_usd: snapshot.median_mark_price_usd,
+    median_mark_price_usd: markPrice,
     estimated_liquidation_price_usd: Math.round(estLiqPrice * 10000) / 10000,
+    entry_to_liquidation_pct: entryToLiqPct,
     distance_to_liquidation_pct: distToLiqPct,
     stop_loss_account_risk_pct: stopLossRiskPct,
     max_account_risk_pct: input.maxAccountRiskPct,
@@ -222,9 +287,12 @@ export async function auditPortfolioRiskShield(
   const shock5PctUsd = Math.round(Math.abs(signedNotionalUsd) * 0.05 * 100) / 100;
   const shock10PctUsd = Math.round(Math.abs(signedNotionalUsd) * 0.1 * 100) / 100;
   const killSwitchTriggered = input.dailyDrawdownPct <= input.maxDailyDrawdownPct;
+  const maxPositionLeverage = Math.max(...input.positions.map((p) => p.leverage));
 
   const alerts: string[] = [];
   if (killSwitchTriggered) alerts.push("DAILY_DRAWDOWN_KILL_SWITCH_TRIGGERED");
+  if (maxPositionLeverage >= 50) alerts.push("EXTREME_POSITION_LEVERAGE_GTE_50X");
+  else if (maxPositionLeverage >= 20) alerts.push("HIGH_POSITION_LEVERAGE_GTE_20X");
   if (effectiveGrossLeverage > 5) alerts.push("HIGH_GROSS_LEVERAGE_GT_5X");
   if (correlationClusterPct >= 75 && grossNotionalUsd > input.accountEquityUsd * 1.5) {
     alerts.push("HIGH_CORRELATED_MAJORS_CONCENTRATION");
@@ -234,9 +302,9 @@ export async function auditPortfolioRiskShield(
   }
 
   const shieldVerdict: "SAFE" | "CAUTION" | "CRITICAL_REDUCE" =
-    killSwitchTriggered || effectiveGrossLeverage > 8
+    killSwitchTriggered || effectiveGrossLeverage > 8 || maxPositionLeverage >= 50
       ? "CRITICAL_REDUCE"
-      : alerts.length > 0
+      : alerts.length > 0 || maxPositionLeverage >= 20
         ? "CAUTION"
         : "SAFE";
 
@@ -248,6 +316,7 @@ export async function auditPortfolioRiskShield(
         shieldVerdict,
         grossNotionalUsd,
         effectiveGrossLeverage,
+        maxPositionLeverage,
         killSwitchTriggered,
         checkedAt
       })
@@ -265,6 +334,7 @@ export async function auditPortfolioRiskShield(
     gross_notional_usd: Math.round(grossNotionalUsd * 100) / 100,
     net_signed_notional_usd: Math.round(signedNotionalUsd * 100) / 100,
     effective_gross_leverage: effectiveGrossLeverage,
+    max_position_leverage: maxPositionLeverage,
     net_directional_exposure_pct: netExposurePct,
     correlated_majors_concentration_pct: correlationClusterPct,
     estimated_daily_funding_usd: Math.round(dailyFundingCostUsd * 100) / 100,

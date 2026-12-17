@@ -66,18 +66,18 @@ export interface KvNamespaceLike {
  * so repeated hits inside the same Worker isolate avoid KV roundtrips.
  */
 export class CloudflareKvCache implements CacheStore {
-  private readonly kv: KvNamespaceLike;
+  public readonly backingStore: KvNamespaceLike;
   private readonly l1: MemoryTtlCache;
 
   constructor(kv: KvNamespaceLike, l1MaxEntries = 500) {
-    this.kv = kv;
+    this.backingStore = kv;
     this.l1 = new MemoryTtlCache({ maxEntries: l1MaxEntries });
   }
 
   async get<T>(key: string): Promise<T | null> {
     const local = await this.l1.get<T>(key);
     if (local !== null) return local;
-    const remote = await this.kv.get(key, "json");
+    const remote = await this.backingStore.get(key, "json");
     if (remote === null || remote === undefined) return null;
     await this.l1.set(key, remote, 60);
     return remote as T;
@@ -87,6 +87,6 @@ export class CloudflareKvCache implements CacheStore {
     if (ttlSeconds <= 0) return;
     const effectiveTtl = Math.max(60, Math.floor(ttlSeconds));
     await this.l1.set(key, value, Math.min(ttlSeconds, 300));
-    await this.kv.put(key, JSON.stringify(value), { expirationTtl: effectiveTtl });
+    await this.backingStore.put(key, JSON.stringify(value), { expirationTtl: effectiveTtl });
   }
 }

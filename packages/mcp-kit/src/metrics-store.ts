@@ -36,6 +36,28 @@ export interface SettlementMetricsStore {
 }
 
 export const METRICS_RECENT_LIMIT = 25;
+const KV_READ_RETRY_DELAY_MS = 25;
+
+// In-process per-KV serialization queue so concurrent KvSettlementMetricsStore
+// instances sharing the same KV namespace never clobber each other's updates.
+const kvWriteQueues = new WeakMap<object, Promise<void>>();
+
+function serializeKvWrite<T>(kv: object, fn: () => Promise<T>): Promise<T> {
+  const prev = kvWriteQueues.get(kv) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  kvWriteQueues.set(
+    kv,
+    next.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return next;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function roundUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
@@ -173,22 +195,40 @@ export class KvSettlementMetricsStore implements SettlementMetricsStore {
     this.maxRecent = options.maxRecent ?? METRICS_RECENT_LIMIT;
   }
 
+  private async readSummaryWithRetry(): Promise<ServiceMetricsSummary> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const raw = await this.kv.get(this.key, "json");
+        return normalizeSummary(raw, this.serviceId);
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0) {
+          await sleep(KV_READ_RETRY_DELAY_MS);
+        }
+      }
+    }
+    throw lastError;
+  }
+
   async getSummary(): Promise<ServiceMetricsSummary> {
     try {
-      const raw = await this.kv.get(this.key, "json");
-      return normalizeSummary(raw, this.serviceId);
+      return await this.readSummaryWithRetry();
     } catch {
       return createEmptyMetricsSummary(this.serviceId);
     }
   }
 
   async recordSettlement(record: SettlementMetricRecord): Promise<void> {
-    try {
-      const current = await this.getSummary();
-      const next = applySettlementRecord(current, record, this.maxRecent);
-      await this.kv.put(this.key, JSON.stringify(next));
-    } catch {
-      // Fail-open: KV write/read errors must never break request handling
-    }
+    await serializeKvWrite(this.kv as unknown as object, async () => {
+      try {
+        const current = await this.readSummaryWithRetry();
+        const next = applySettlementRecord(current, record, this.maxRecent);
+        await this.kv.put(this.key, JSON.stringify(next));
+      } catch (err) {
+        // Fail-open: never overwrite existing KV history if kv.get/put fails
+        console.warn(`[metrics-store] failed to record settlement for ${this.serviceId}:`, err);
+      }
+    });
   }
 }

@@ -156,18 +156,21 @@ export type CnScopeStatus =
   | "in_scope_core"
   | "in_scope_deferred_2027_12_30"
   | "repealed"
+  | "needs_specific_code"
   | "out_of_scope";
 
 export interface CnScopeCheckResult {
   ok: true;
   regulationVersion: string;
   normalizedCode: string;
-  inScope: boolean;
+  inScope: boolean | null;
   scopeStatus: CnScopeStatus;
   effectiveFrom: string | null;
   exScopeCondition: string | null;
   matchedRule: CnScopeRule | null;
   requiresMaterialCheck: boolean;
+  requiresMoreSpecificCode?: boolean;
+  candidateChildCodes?: string[];
   guidance: string;
 }
 
@@ -200,6 +203,25 @@ export function checkEudrCnScope(rawCode: string): CnScopeCheckResult | null {
   const match = sorted.find((r) => digits.startsWith(r.prefix)) ?? null;
 
   if (!match) {
+    const childRules = EUDR_ANNEX1_RULES.filter((r) => r.prefix.startsWith(digits));
+    if (childRules.length > 0) {
+      const candidateChildCodes = childRules.map((r) => r.prefix);
+      return {
+        ok: true,
+        regulationVersion: REG_VERSION,
+        normalizedCode: digits,
+        inScope: null,
+        scopeStatus: "needs_specific_code",
+        effectiveFrom: null,
+        exScopeCondition: null,
+        matchedRule: null,
+        requiresMaterialCheck: false,
+        requiresMoreSpecificCode: true,
+        candidateChildCodes,
+        guidance: `CN heading ${digits} contains specific EUDR-regulated subheadings (${candidateChildCodes.join(", ")}). Supply a 6-digit or 8-digit CN code to determine EUDR scope.`
+      };
+    }
+
     return {
       ok: true,
       regulationVersion: REG_VERSION,

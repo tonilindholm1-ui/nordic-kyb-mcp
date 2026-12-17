@@ -1,139 +1,133 @@
-# Nordic Verify — Pay-per-Call MCP Suite (Nordic KYB, Financials, VAT & E-Invoicing)
+# Heimo Studio / Nordic Verify — Kokonaistilanne ja Auditointiopas (9.12.2026)
 
-[![Listed on x402-list](https://x402-list.com/badge/heimo-studio-global-peppol-pint-sml-smp-mcp.svg)](https://x402-list.com/services/heimo-studio-global-peppol-pint-sml-smp-mcp?utm_source=badge&utm_medium=referral&utm_campaign=embed) [![x402-list Uptime](https://x402-list.com/badge/heimo-studio-global-peppol-pint-sml-smp-mcp.svg?data=uptime)](https://x402-list.com/services/heimo-studio-global-peppol-pint-sml-smp-mcp?utm_source=badge&utm_medium=referral&utm_campaign=embed)
+> **Tarkoitus:** Riippumattoman kolmannen osapuolen auditointiin tarkoitettu tekninen ja kaupallinen kokonaiskuvaus: mitä on rakennettu, missä kaikki koodi sijaitsee, mitkä rajapinnat ovat livenä, mitkä testit on ajettu ja mitä seuraavaksi kannattaa optimoida.  
+> **Osa-alue:** Jarvis HQ → Porras 2 (`domains/ai-business/agent-marketplace`)  
+> **Sateenvarjobrändi & kotisivu:** [https://heimostudio.com](https://heimostudio.com) (`support@heimostudio.com`)  
+> **Julkinen GitHub-peili:** [https://github.com/tonilindholm1-ui/nordic-kyb-mcp](https://github.com/tonilindholm1-ui/nordic-kyb-mcp) (`main`, commit `fb5cde1`)  
+> **Paikallinen työtila / haara:** `C:\jarvis-hq` → `ai_agent_marketplace` (`13054ad`)  
 
-Production-ready TypeScript monorepo of deterministic **Model Context Protocol (MCP)** servers for **Finland, Norway, Sweden, Denmark, Iceland, and EU-27**, distributed via **Apify Store** (Pay-Per-Event + Standby MCP) and **Cloudflare Workers** (`x402` USDC on Base).
+---
 
-> Website: [https://heimostudio.com](https://heimostudio.com) | Support: `support@heimostudio.com`
+## 1. Projektin ydin ja arkkitehtuuri
 
-## Free Browser Checkers & Live Endpoints
+**Heimo Studio / Nordic Verify** tuottaa deterministisiä, viranomaislähteisiin pohjautuvia **Model Context Protocol (MCP)**- ja **HTTP 402 (`x402 v2`)** -tarkistuspalveluja tekoälyagenteille ja automaatioille kahdella jakelutiellä:
 
-| Product | Free Web Checker | Apify Store (fiat) | x402 Base Mainnet MCP Endpoint |
+1. **x402-mikromaksut (Base Mainnet USDC, `eip155:8453`) Cloudflare Workersissa:**
+   - **Välittäjä (Facilitator):** **Coinbase Developer Platform (CDP) x402 Facilitator** (`https://api.cdp.coinbase.com/platform/v2/x402`, ilmainen 1 000 Base-tilitystä/kk).
+   - **Toteutus ilman riippuvuuskuormaa:** Puhdas WebCrypto **Ed25519 (`EdDSA`) / ECDSA P-256 (`ES256`)** JWT-todennus tiedostossa `packages/mcp-kit/src/payments/cdp-auth.ts` (ei raskasta `@coinbase/cdp-sdk`:ta Worker-bundlessa). Jos `CDP_API_KEY_ID` / `CDP_API_KEY_SECRET` puuttuvat, reititys putoaa automaattisesti PayAI-välittäjään (`https://facilitator.payai.network`).
+   - **Vastaanottolompakko:** `0xe4E0E6f6fa7a69A9aa4977E8D579f122fFe5Ba3d` (Base Mainnet USDC).
+   - **Kovakoodattu ostajaturva:** Jos syöte on virheellinen tai viranomaisrajapinta ei vastaa (`available: false`), **tilitystä (`/settle`) ei kutsuta lainkaan** (`$0.00` veloitus).
+2. **Apify Store (fiat-korttimaksu, Pay-Per-Event + Standby MCP):**
+   - 4 julkista Actoria tilillä `https://apify.com/nordic-verify`. Sama `$0.00` ostajaturva virheellisissä syötteissä.
+3. **Sähköposti & Domain-infra (`heimostudio.com`):**
+   - Rekisteröity Cloudflare Registrarissa.
+   - **Vastaanotto (`$0/kk`):** Cloudflare Email Routing ohjaa osoitteet `toni.lindholm@heimostudio.com`, `jarvis@heimostudio.com`, `support@heimostudio.com` ja `billing@heimostudio.com` suoraan Gmailiin.
+   - **Lähetys (`$0/kk`):** Resend SMTP (`smtp.resend.com`, DKIM/SPF varmennettu) mahdollistaa lähetyksen Gmailista `toni.lindholm@heimostudio.com`-nimissä.
+
+---
+
+## 2. Live-palvelut, päätepisteet ja hinnasto
+
+Kaikki 4 MCP/x402-palvelua vastaavat sekä uusilla **`*.heimostudio.com`**-osoitteilla että vanhoilla **`*.tonilindholm1.workers.dev`**-osoitteilla (`workers_dev = true`, nolla käyttökatkoa):
+
+| Palvelu | Live-osoite & ilmainen työkalu | Työkalut & hinnat (Base USDC / Apify) | Viralliset tietolähteet |
 | :--- | :--- | :--- | :--- |
-| **Global Peppol PINT & SML/SMP MCP** | [Try Peppol Checker](https://peppol.heimostudio.com/) | [apify.com/nordic-verify/global-peppol-einvoice-mcp](https://apify.com/nordic-verify/global-peppol-einvoice-mcp) | `https://peppol.heimostudio.com/mcp` |
-| **EUDR Pre-Flight & TRACES GeoJSON MCP** | [Try EUDR Checker](https://eudr.heimostudio.com/) | [apify.com/nordic-verify/eudr-compliance-mcp](https://apify.com/nordic-verify/eudr-compliance-mcp) | `https://eudr.heimostudio.com/mcp` |
-| **Nordic KYB, Financials & Onboarding Audit** | [Try FI Y-tunnus Preview](https://kyb.heimostudio.com/preview) | [apify.com/nordic-verify/nordic-kyb-mcp](https://apify.com/nordic-verify/nordic-kyb-mcp) | `https://kyb.heimostudio.com/mcp` |
-| **EU & Nordic VAT, Finvoice/Peppol XML & Payment IDs** | — (API / MCP) | [apify.com/nordic-verify/nordic-vat-einvoice-mcp](https://apify.com/nordic-verify/nordic-vat-einvoice-mcp) | `https://vat.heimostudio.com/mcp` |
-| **Crypto Risk, Funding & Liquidation Shield MCP** | [Risk Shield Docs](https://risk.heimostudio.com/) | — (x402 + B2B API Key) | `https://risk.heimostudio.com/mcp` |
+| **Heimo Studio Web** (`servers/heimostudio-web`) | [heimostudio.com](https://heimostudio.com) | Pääsivu, `/llms.txt`, `/.well-known/agent-card.json`, `/health` | Kaikki 4 palvelua |
+| **Global Peppol PINT & SML/SMP MCP** (`servers/global-peppol-einvoice-mcp`, `v0.4.3`) | [peppol.heimostudio.com](https://peppol.heimostudio.com) *(ilmainen web-tarkistin)* | `check_peppol_coverage` (**$0.00**), `lookup_peppol_participant` (**$0.02**), `validate_global_einvoice` (**$0.04**), `get_einvoice_mandate_route` (**$0.02**), `request_custom_tool` (**$0.00** + `/status/:id`) | Live Peppol SML DNS NAPTR + SMP XML, Peppol Directory |
+| **Nordic KYB, Financials & Tenders MCP** (`servers/nordic-kyb-mcp`, `v0.4.1`) | [kyb.heimostudio.com/preview](https://kyb.heimostudio.com/preview) *(ilmainen FI-esikatselu)* | `check_nordic_coverage` (**$0.00**), `search_nordic_companies` (**$0.05**), `verify_nordic_company` (**$0.08**), `get_nordic_financials` (**$0.12**), `full_due_diligence` (**$0.15**), `search_nordic_tenders` (**$0.05**), `resolve_fi_company_batch` (**$0.05**/osuma) | FI PRH YTJ v3, PRH XBRL, NO Brreg Enhet & Regnskap v3, EU VIES, Peppol, EU TED v3 |
+| **EU & Nordic VAT, E-Invoice XML & Payment IDs** (`servers/nordic-vat-einvoice-mcp`, `v0.4.1`) | [vat.heimostudio.com/llms.txt](https://vat.heimostudio.com/llms.txt) | `check_validator_coverage` (**$0.00**), `validate_eu_vat_and_rules` (**$0.03**), `validate_einvoice_xml` (**$0.06**), `validate_nordic_payment_ids` (**$0.02**) | Live EU VIES, kansalliset ALV-säännöt, Finvoice 3.0 / Peppol BIS 3.0 / XRechnung |
+| **EUDR Pre-Flight & TRACES GeoJSON MCP** (`servers/eudr-compliance-mcp`, `v0.4.1`) | [eudr.heimostudio.com](https://eudr.heimostudio.com) *(ilmainen web-tarkistin)* | `check_eudr_coverage` (**$0.00**), `check_eudr_cn_scope` (**$0.02**), `get_eudr_country_risk` (**$0.02**), `validate_eudr_geojson` (**$0.04**), `eudr_preflight_assessment` (**$0.06**) | EU 2023/1115 Liite I (HS/CN), (EU) 2025/1093 maariski, EU TRACES WGS84 GeoJSON |
 
-> **Transparent Pricing:** Pay-Per-Event charges **$0.00** per event on invalid IDs, missing records, or upstream outages (Apify also charges a platform `$0.00005` `apify-actor-start` fee per Actor run). On **x402 (Base USDC)**, settlement is skipped when data is unavailable or validation fails.
+Jokainen x402-palvelu tarjoaa koneellisen hakukerroksen osoitteissa:
+`/.well-known/x402`, `/.well-known/agent-card.json`, `/openapi.json`, `/llms.txt`, `/mcp` (Streamable HTTP JSON-RPC 2.0) ja `POST /tools/<työkalu>`.
 
-## Quickstart Example: Peppol Recipient Check (No Auth Free Web / Paid MCP)
+---
 
-1. Try free in browser: [https://peppol.heimostudio.com/](https://peppol.heimostudio.com/)
-2. Or import the ready n8n workflow: [`templates/n8n/global-peppol-einvoice-verify.json`](./templates/n8n/global-peppol-einvoice-verify.json)
-3. Or use the 2-step x402 buyer reference client with budget cap: [`examples/x402-peppol-two-step-buyer.mjs`](./examples/x402-peppol-two-step-buyer.mjs)
-4. Or call via HTTP (`POST https://peppol.heimostudio.com/tools/lookup_peppol_participant` — returns HTTP `402` x402 v2 challenge until paid `$0.02` USDC on Base):
-   - *Description:* Check whether an invoice recipient can receive a specific Peppol invoice profile before sending. Returns registration status, profile support and the recommended next step. 0.02 USDC for a completed lookup, including a confirmed unregistered recipient.
-```json
-{
-  "participantId": "0151:51824753556",
-  "requiredProfile": "PINT_ANZ",
-  "network": "production"
-}
-```
-Shortened real test responses:
-- **Verified (`PROCEED`):** `{"ok":true,"order_id":"ord_...","lookupStatus":"verified_registered","registered":true,"profileSupported":true,"recommendedNextStep":"PROCEED"}`
-- **Confirmed unregistered (`$0.02` completed lookup):** `{"ok":true,"order_id":"ord_...","lookupStatus":"verified_not_registered","registered":false,"profileSupported":false,"recommendedNextStep":"MANUAL_REVIEW_QUEUE"}`
-- **Source outage (`$0.00`, not settled):** `{"ok":true,"available":false,"lookupStatus":"smp_unavailable","recommendedNextStep":"RETRY_LATER"}`
-- **Need a missing country/output?** Free structured demand intake: `POST /tools/request_custom_tool` (`$0.00`, structured JSON only).
+## 3. Mistä kaikki koodi, testit, mallit ja lokit löytyvät
 
-## Flagship Pricing (`nordic-kyb-mcp`)
+Kaikki lähdekoodi sijaitsee hakemistossa `domains/ai-business/agent-marketplace/` (ja julkisesti peilattuna [GitHubissa](https://github.com/tonilindholm1-ui/nordic-kyb-mcp)):
 
-| MCP Tool / Action | Description | Price (USD) |
+- **`packages/mcp-kit/`** — Jaettu runko kaikille MCP-palvelimille:
+  - `src/payments/cdp-auth.ts`: Puhdas WebCrypto Ed25519 (`EdDSA`) & ES256 JWT-allekirjoitin (`uris`-claim, `nonce`, `kid`).
+  - `src/payments/x402.ts`: x402 v2 (`CAIP-2`, `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE`) + v1-tuki, `resolveX402ConfigFromEnv`, `createFacilitatorVerifier`, `createFacilitatorSettler`.
+  - `src/payments/x402-gateway.ts`: `/.well-known/x402`, `/.well-known/agent-card.json`, `/openapi.json`, `/llms.txt` ja `POST /tools/*`-portti `extensions.bazaar`-skeemoineen.
+  - `src/payments/apify.ts`: Apify Pay-Per-Event -laskutus idempotenssiavaimella.
+  - `tests/mcp-kit.test.ts` & `tests/ledger-and-monitor.test.ts`: Yksikkötestit.
+- **`servers/`** — 5 itsenäistä palvelinta:
+  - `heimostudio-web/` (`worker.js`, `wrangler.toml`)
+  - `global-peppol-einvoice-mcp/` (`src/entry-worker.ts`, `src/entry-apify.ts`, `src/mcp/server.ts`, `src/core/sml-smp.ts`, `src/core/demand-capture.ts`, `tests/peppol-pilot.test.ts`, `tests/global-peppol.test.ts`)
+  - `nordic-kyb-mcp/` (`src/entry-worker.ts`, `src/core/fi-entity-resolver.ts`, `tests/`)
+  - `nordic-vat-einvoice-mcp/` (`src/entry-worker.ts`, `src/core/`, `tests/`)
+  - `eudr-compliance-mcp/` (`src/entry-worker.ts`, `src/core/`, `tests/`)
+- **`scripts/`** — Julkaisu-, valvonta- ja testiskriptit:
+  - `apify-health-monitor.mjs`: Tarkistaa 4 Workeria, 5 viranomaisrajapintaa, Apify Storen (`includeUnrunnableActors=true`), PayAI Bazaarin, Coinbase Bazaarin, `x402-list.com`in ja Base USDC -saldon.
+  - `x402-bazaar-smoke.mjs`: Tarkistaa kaikkien `8` live-osoitteen (`4 × *.heimostudio.com` + `4 × *.workers.dev`) discovery-reitit ja HTTP `402` Bazaar-otsakkeet.
+  - `setup-cdp-secrets.ps1` & `verify-cdp-auth.mjs`: Validoi CDP API -avaimen ja syöttää salaisuudet Cloudflare Workerseihin.
+  - `peppol-60case-benchmark.mjs`: 60 tapauksen lukittu Peppol-kilpailukoe.
+  - `unified-event-ledger.mjs`: 18-kenttäinen tapahtumakirjanpito (`is_test` erottelee omat ajot ulkoisista ostajista).
+  - `prepare-public-repo.mjs`: Rakentaa puhtaan julkisen GitHub-repositorion (`dist-public-repo/`, ei salaisuuksia tai `.env`-tiedostoja).
+- **`examples/` & `templates/n8n/`**:
+  - `examples/x402-peppol-two-step-buyer.mjs`: 3-haarainen x402-ostajaesimerkki (`auto_within_cap`, `human_approval`, `skip_followup`).
+  - `templates/n8n/`: Valmiit n8n-työnkulut (`global-peppol-einvoice-verify.json`, `peppol-norway-onboarding-3branch.json`, `nordic-b2b-lead-verify.json`, `eudr-preflight-check.json`).
+- **`docs/` & `logs/`**:
+  - `docs/peppol-60case-benchmark-2026-12-09.md`, `docs/sales-experiment-14-30d-template.md`, `logs/apify-monitor-latest.md`, `logs/unified-event-ledger.json`.
+
+---
+
+## 4. Varmennetut testit ja mittaukset (9.12.2026 — auditointikorjausten jälkeen)
+
+- **Yksikkö- ja integraatiotestit (`npm.cmd run verify`):** **`13/13`** testitiedostoa, **`103/103`** testiä läpi (mukana aito WebCrypto Ed25519 & ECDSA P-256 JWT -allekirjoituksen kryptografinen verifiointi, 4 Workerin CORS `OPTIONS 204` -esitarkistus, KYB XBRL -täydellisyys & yhtenäinen `$0.00`-laskutus, Peppol `/mcp`-kuittilukko & `BR-CO-16`, RO ALV 21 % + historialliset siirtymät, EUDR `(EU) 2026/2102` + GeoJSON-indeksisuojaus, Apify-budjettiraja & 500 rivin eräraja sekä n8n 3-haaraisen mallin suoritus).
+- **Live x402 -savutesti (`node scripts/x402-bazaar-smoke.mjs`):** **`8/8 OK`** (`4 × *.heimostudio.com` + `4 × *.workers.dev`, kaikki 16 nimettyä työkalua × 2 domainia = **32** vahvistettua HTTP `402` -haastetta + **8/8** `OPTIONS 204` CORS-tarkistusta).
+- **Pääsivun tarkistus:** `https://heimostudio.com/`, `https://www.heimostudio.com/`, `/llms.txt`, `/health` → kaikki HTTP **`200`**.
+- **60 tapauksen lukittu Peppol-kilpailukoe (post-audit: `docs/peppol-60case-benchmark-2026-12-09-post-audit.md`, historiallinen kuitti säilytetty tiedostossa `docs/peppol-60case-benchmark-2026-12-09.md`):**
+  - Läpäisy: **`60/60`** (Live `LIVE_PEPPOL_SML_SMP` `30/30`, `LIVE_BRREG` `10/10`, syntaksivirheet `10/10`, simuloitu katkos `SIMULATED_503` `10/10`).
+  - Väärät lähetysluvat (`falseSendApprovals`): **`0`**.
+  - Tuplaveloitukset uudelleenyrityksessä (`retryDoubleCharges`, mitattu kuiteista): **`0`** (`settlerInvocations=1`, `retryReplayVerified=true`).
+  - Live-verkkolatenssi `p95`: **`431 ms`** (erotettu paikallisesta/simuloidusta `p95`: **`157 ms`**; kaikki 60: **`390 ms`**).
+- **Viranomaisrajapinnat (`apify-monitor-latest.md`, sisältötarkastettu):** **`5/5 OK`** (`PRH_YTJ_V3`, `BRREG_ENHET`, `EU_VIES`, `EU_TED_V3`, `PEPPOL_SML_NAPTR`).
+- **Automaattinen seuranta:** 6 tunnin cron-monitori (`apify-health-monitor.mjs`) käynnissä.
+
+---
+
+## 5. Jakelukanavien tila ja rehelliset myyntiluvut
+
+Omat aktivointi- ja testiajot pidetään tiukasti erillään todellisista ulkoisista asiakkaista (`is_test: true`):
+
+| Kanava | Tila 9.12.2026 | Huomio |
 | :--- | :--- | :--- |
-| `check_nordic_coverage` | Validate FI Y-tunnus / NO Org.nr / CPV format & coverage | **$0.00** (Free) |
-| `search_nordic_companies` | Search FI (PRH YTJ v3) & NO (Brreg) by name, city, or NACE | **$0.05** |
-| `verify_nordic_company` | Company status + register flags + EU VIES + Peppol + `risk_flags` | **$0.08** |
-| `get_nordic_financials` | Official PRH XBRL (FI) & Brreg Regnskap v3 (NO) statements | **$0.12** |
-| `full_due_diligence` | Combined KYB + Financials + deterministic `PASS/REVIEW/HIGH_RISK` verdict | **$0.15** |
-| `search_nordic_tenders` | Active Nordic public tenders (FI, NO, SE, DK, IS) via EU TED v3 | **$0.05** |
-| `resolve_fi_company_batch` | Resolve FI company names/cities/datasets to PRH Y-tunnus (0 false matches, dedup) | **$0.05** / resolved |
+| **Coinbase CDP Bazaar / Agentic Market** | **`4/16` indeksoitu** | Kaikki 4 pääreittiä aktivoitu ja tilitetty on-chain `*.heimostudio.com`-osoitteilla (`200 OK`, `txHash`). |
+| **PayAI Bazaar** | **`16/16` indeksoitu** | `lookup_peppol_participant` sijalla **`#1`** viidessä keskeisessä Peppol-haussa. |
+| **`x402-list.com`** | **Lähetetty jonoon** | Kaikki 4 `*.heimostudio.com`-palvelua lähetetty ilmaiseen tarkastusjonoon 9.12.2026 (`pending manual review`). |
+| **Apify Store** | **Profiilissa `4/4`, haussa `0/4`** | Kategoriat (`13/8/10/9`) ja hinnoittelu valmiina, mutta `isVerified=false` (odottaa kehittäjätilin KYC-vahvistusta). |
+| **n8n Creator Portal** | **Arvioitavana (`#24606`)** | Ensimmäinen malli `UNDER REVIEW`; päivitetty 3-haarainen malli odottaa paikallisesti. |
 
-## Example Requests (Apify Batch vs. Direct MCP)
+- **Vahvistetut ulkoiset maksajat (`externalPayers`):** **`0`**
+- **Toistuvat ulkoiset ostot (`repeatPurchases`):** **`0`**
+- **Omat testiajot (`ownTestRuns`):** **`32`** (`26` ledger-testiä + `6` Apify-aktivointiajoa)
+- **Vastaanottolompakon Base Mainnet -saldo:** **`1.150000 USDC`**
 
-### 1. Apify Batch Actor (`POST .../run-sync-get-dataset-items`)
-```json
-{
-  "action": "verify_company",
-  "country": "FI",
-  "companyIds": ["0112038-9"]
-}
+---
+
+## 6. Komennot (Windows PowerShell)
+
+```powershell
+cd domains\ai-business\agent-marketplace
+npm.cmd run verify                                      # typecheck + build + 72/72 testiä
+node scripts\x402-bazaar-smoke.mjs                      # live 8/8 x402 & discovery -savutesti
+node scripts\apify-health-monitor.mjs                   # päivitä logs/apify-monitor-latest.md
+node scripts\peppol-60case-benchmark.mjs                # aja 60 tapauksen Peppol-kilpailukoe
+node scripts\prepare-public-repo.mjs                    # generoi puhdas julkinen repo (dist-public-repo/)
+powershell -ExecutionPolicy Bypass -File .\scripts\launch-cloudflare.ps1 -Target all
 ```
 
-### 2. Direct Streamable HTTP MCP (`POST /mcp`)
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "tools/call",
-  "params": {
-    "name": "verify_nordic_company",
-    "arguments": {
-      "country": "FI",
-      "companyId": "0112038-9"
-    }
-  }
-}
-```
+---
 
-```json
-{
-  "ok": true,
-  "country": "FI",
-  "businessId": "0112038-9",
-  "name": "Nokia Oyj",
-  "status": "ACTIVE",
-  "registers": {
-    "tradeRegister": true,
-    "vatRegister": true,
-    "prepaymentRegister": true,
-    "employerRegister": true
-  },
-  "vat": {
-    "vatNumber": "FI01120389",
-    "viesValid": true,
-    "viesConsultationId": "..."
-  },
-  "peppol": {
-    "registered": true,
-    "participantId": "0037:01120389"
-  },
-  "risk_flags": [],
-  "attribution": "PRH Open Data (CC BY 4.0); EU VIES; Peppol Directory"
-}
-```
+## 7. Avoimet tarkastus- ja optimointikysymykset kolmannelle osapuolelle
 
-## Ready-to-Import n8n Workflow Template
+Pyydämme riippumatonta tarkastajaa arvioimaan erityisesti seuraavat 5 kohtaa:
 
-Import [`templates/n8n/nordic-b2b-lead-verify.json`](./templates/n8n/nordic-b2b-lead-verify.json) directly into any n8n instance (uses built-in nodes only, zero community nodes required). See [`templates/n8n/README.md`](./templates/n8n/README.md) for 2-minute setup instructions.
-
-## Servers in This Monorepo
-
-1. **[`servers/nordic-kyb-mcp`](./servers/nordic-kyb-mcp/README.md)** — PRH YTJ v3, PRH XBRL v3, Brreg Enhet & Regnskap v3, Peppol Directory, EU VIES, EU TED v3 (+ optional Hilma).
-2. **[`servers/nordic-vat-einvoice-mcp`](./servers/nordic-vat-einvoice-mcp/README.md)** — Live EU VIES, EU-27/NO VAT rules (incl. FI 25.5%, AVL 8c construction reverse charge, 2026 household deduction), Finvoice 3.0 & Peppol BIS 3.0 XML validator, IBAN/FI/RF/KID/OCR checksums.
-3. **[`servers/global-peppol-einvoice-mcp`](./servers/global-peppol-einvoice-mcp/README.md)** — Live Peppol SML/SMP participant & profile lookup (PINT MY/SG/AU/NZ/JP + BIS 3.0), UBL/CII/XRechnung validator, and 2026–2027 e-invoicing mandate router.
-4. **[`servers/eudr-compliance-mcp`](./servers/eudr-compliance-mcp/README.md)** — EU Deforestation Regulation (2023/1115) CN/HS scope check, country risk tiers, RFC 7946 GeoJSON geometry validator, and pre-flight DDS assessment.
-5. **[`servers/heimostudio-web`](./servers/heimostudio-web/src/index.ts)** — Public landing & discovery gateway (`https://heimostudio.com`, `llms.txt`, `agent-card.json`, `glama.json`).
-
-## Quickstart (Local Verification & Benchmarks)
-
-```bash
-npm install
-npm run verify
-node scripts/x402-bazaar-smoke.mjs
-node scripts/peppol-60case-benchmark.mjs
-node scripts/apify-health-monitor.mjs
-```
-
-## Data Attribution & Disclaimer
-
-- **Finnish company & XBRL data:** PRH Open Data (**CC BY 4.0**).
-- **Norwegian company & financial data:** Brønnøysundregistrene (**NLOD 2.0**).
-- **VAT & E-Invoicing:** European Commission **EU VIES** & **Peppol Directory**.
-- **Public Procurement:** **EU TED API v3** (+ optional Finnish Hilma).
-- **Disclaimer:** Informational registry aggregation only — not legal, tax, credit-rating, UBO, or statutory *tilaajavastuu* advice.
-
-## License
-
-MIT
+1. **Coinbase Bazaar / Agentic Market -kattavuus:** Tällä hetkellä 4/16 pääreittiä (`*.heimostudio.com`) on aktivoitu CDP:n kautta. Kannattaako loput `12/16` reittiä aktivoida heti (~`$0.60` oma siirto) vai keskittyä muutamaan lippulaivareittiin ja niiden `extensions.bazaar` -hakukuvauksiin ja esimerkkiarvoihin?
+2. **Hinnoittelu ja `$0.00`-ilmaiskerros:** Ovatko nykyiset hinnat (`$0.02–$0.15 USDC`) optimaaliset x402-ekosysteemin markkinadataan nähden (esim. Tanod `$0.002`, StableEnrich `$0.01–$0.28`), ja milloin ostaja-agentit konvertoituvat ilmaisesta web-/coverage-kutsusta maksulliseen kutsuun?
+3. **Tuoteportfolio vs. kysyntä:** Kannattaako 14 päivän mittausikkunan aikana pysyä nykyisissä B2B/compliance-palveluissa (Peppol, KYB, VAT, EUDR) vai rakentaa rinnalle x402-yleisagenttien useammin ostama matalan kynnyksen työkalu?
+4. **Tekninen & tietoturva-auditointi:** Löytyykö tiedostoista `cdp-auth.ts`, `x402.ts`, `x402-gateway.ts` tai `heimostudio-web/worker.js` parannettavaa (esim. Cloudflare KV -välimuistin käyttöönotto kaikissa 4 Workerissa, `EXTENSION-RESPONSES`-käsittely, latenssi tai idempotenssi)?
+5. **Jakelu & brändisuppilo:** Miten `https://heimostudio.com`, julkinen GitHub-repo, `x402-list.com` ja Apify (KYC:n valmistuttua) saadaan tukemaan toisiaan niin, että ensimmäiset toistuvat ulkoiset maksajat (`externalPayers >= 5`, `repeatPurchases >= 2`) saavutetaan mahdollisimman nopeasti?

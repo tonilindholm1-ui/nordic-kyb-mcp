@@ -26,17 +26,21 @@ import {
   FiIdempotencyError,
   InMemoryFiResolverIdempotencyStore
 } from "../core/fi-resolver-idempotency.js";
+import { createFiBatchQuote, executeFiBatchJob } from "../core/fi-batch-job.js";
 import {
   CheckCoverageInputSchema,
   EuSupplierOnboardingAuditInputSchema,
   FullDueDiligenceInputSchema,
   GetFinancialsInputSchema,
+  PreviewFiCompanyBatchInputSchema,
+  QuoteFiCompanyBatchInputSchema,
   ResolveFiCompanyBatchInputSchema,
   SearchCompaniesInputSchema,
   SearchTendersInputSchema,
   VerifyCompanyInputSchema
 } from "../core/schemas.js";
 import { runEuSupplierOnboardingAudit } from "../core/onboarding-audit.js";
+import { NORDIC_KYB_CANONICAL_TOOLS } from "../core/tool-specs.js";
 import type { ProviderContext } from "../providers/types.js";
 
 const fiIdempotencyStore = new InMemoryFiResolverIdempotencyStore();
@@ -49,6 +53,8 @@ export interface ToolCatalogEntry {
     | "get_nordic_financials"
     | "full_due_diligence"
     | "search_nordic_tenders"
+    | "preview_fi_company_batch"
+    | "quote_fi_company_batch"
     | "resolve_fi_company_batch"
     | "eu_supplier_onboarding_audit";
   priceUsd: number;
@@ -62,186 +68,47 @@ export interface ToolCatalogEntry {
   };
   inputSchema: z.ZodTypeAny;
   jsonSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
+}
+
+const CANONICAL_BY_NAME = new Map(NORDIC_KYB_CANONICAL_TOOLS.map((spec) => [spec.name, spec]));
+
+function buildKybToolEntry(
+  name: ToolCatalogEntry["name"],
+  apifyEvent: string | null,
+  inputSchema: z.ZodTypeAny
+): ToolCatalogEntry {
+  const canonical = CANONICAL_BY_NAME.get(name);
+  if (!canonical) {
+    throw new Error(`Missing CanonicalToolSpec for ${name}`);
+  }
+  return {
+    name,
+    priceUsd: canonical.priceUsd,
+    apifyEvent,
+    description: canonical.description,
+    annotations: canonical.annotations,
+    inputSchema,
+    jsonSchema: canonical.jsonSchema,
+    outputSchema: canonical.outputSchema
+  };
 }
 
 /**
  * Concise (< 150 token) agent-optimized tool descriptions with front-loaded intent
- * and explicit DO NOT USE boundaries.
+ * and explicit DO NOT USE boundaries, derived from CanonicalToolSpec.
  */
 export const NORDIC_KYB_TOOLS: ToolCatalogEntry[] = [
-  {
-    name: "check_nordic_coverage",
-    priceUsd: 0,
-    apifyEvent: null,
-    description:
-      "FREE ($0.00). Validate a Finnish Y-tunnus, Norwegian org.nr, or CPV prefix and check registry coverage before calling paid tools. USE FIRST to verify ID checksums. DO NOT USE to fetch full company data.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    inputSchema: CheckCoverageInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO", "SE", "DK", "IS"], description: "ISO-2 Nordic country code (FI, NO, SE, DK, or IS)." },
-        companyId: { type: "string", description: "Optional Finnish Y-tunnus or Norwegian Org.nr to validate format and checksum." },
-        cpvPrefix: { type: "string", description: "Optional CPV procurement code prefix (e.g. 4531) to validate." }
-      },
-      required: ["country"]
-    }
-  },
-  {
-    name: "search_nordic_companies",
-    priceUsd: 0.05,
-    apifyEvent: "company-search",
-    description:
-      "PAID ($0.05). Search Finnish (PRH YTJ) or Norwegian (Brreg) companies by name, city, or NACE industry code. Returns companyId list for KYB or due diligence. DO NOT USE when you already know the exact companyId.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: SearchCompaniesInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO"], description: "ISO-2 country code (FI or NO)." },
-        name: { type: "string", description: "Company name or partial name to search." },
-        location: { type: "string", description: "City or municipality filter." },
-        businessLine: { type: "string", description: "NACE industry code or business line filter." },
-        limit: { type: "integer", minimum: 1, maximum: 25, default: 10, description: "Maximum number of results to return (1-25, default 10)." }
-      },
-      required: ["country"]
-    }
-  },
-  {
-    name: "verify_nordic_company",
-    priceUsd: 0.08,
-    apifyEvent: "company-kyb-verified",
-    description:
-      "PAID ($0.08). Fetch deterministic KYB compliance profile for a Finnish (PRH YTJ) or Norwegian (Brreg) company: legal status, tax/VAT/prepayment registers, live EU VIES, Peppol e-invoicing, and risk_flags. DO NOT USE for financial statements.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: VerifyCompanyInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO"], description: "ISO-2 country code (FI or NO)." },
-        companyId: { type: "string", description: "Finnish Y-tunnus (e.g. 0112038-9) or Norwegian Org.nr (9 digits)." },
-        includeVies: { type: "boolean", default: true, description: "Whether to perform live EU VIES VAT verification (default true)." },
-        includePeppol: { type: "boolean", default: true, description: "Whether to check Peppol Directory registration (default true)." },
-        parentOrderId: { type: "string", description: "Optional opaque parent order reference." },
-        offerId: { type: "string", description: "Optional opaque offer_id from prior step." }
-      },
-      required: ["country", "companyId"]
-    }
-  },
-  {
-    name: "get_nordic_financials",
-    priceUsd: 0.12,
-    apifyEvent: "company-financials",
-    description:
-      "PAID ($0.12). Fetch official latest financial statement metrics (revenue, operating profit, net profit, assets, equity, equityRatioPct) from PRH XBRL (FI) or Brreg Regnskap (NO). DO NOT USE for basic registration status or tenders.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: GetFinancialsInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO"], description: "ISO-2 country code (FI or NO)." },
-        companyId: { type: "string", description: "Finnish Y-tunnus or Norwegian Org.nr." }
-      },
-      required: ["country", "companyId"]
-    }
-  },
-  {
-    name: "full_due_diligence",
-    priceUsd: 0.15,
-    apifyEvent: "company-full-dd",
-    description:
-      "PAID ($0.15). One-call complete B2B due diligence for FI/NO companies: combines KYB registers, EU VIES, Peppol, official financial statements, risk_flags, and deterministic dd_verdict (PASS/REVIEW/HIGH_RISK) + dd_score. Best value when both KYB and financials are needed.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: FullDueDiligenceInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO"], description: "ISO-2 country code (FI or NO)." },
-        companyId: { type: "string", description: "Finnish Y-tunnus or Norwegian Org.nr." }
-      },
-      required: ["country", "companyId"]
-    }
-  },
-  {
-    name: "search_nordic_tenders",
-    priceUsd: 0.05,
-    apifyEvent: "tender-search",
-    description:
-      "PAID ($0.05). Search active Nordic public procurement notices (FI, NO, SE, DK, IS) via EU TED API v3 (+ Finnish Hilma when configured). Filter by CPV prefix, keyword, and date. DO NOT USE for private company KYB checks.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: SearchTendersInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        countries: {
-          type: "array",
-          items: { type: "string", enum: ["FI", "NO", "SE", "DK", "IS"] },
-          default: ["FI", "NO"],
-          description: "List of Nordic ISO-2 country codes to search (default ['FI', 'NO'])."
-        },
-        keyword: { type: "string", description: "Optional search keyword for tender title or description." },
-        cpvPrefix: { type: "string", description: "Optional CPV procurement category prefix (e.g. 4531)." },
-        publishedAfter: { type: "string", description: "Optional earliest publication date (YYYY-MM-DD)." },
-        limit: { type: "integer", minimum: 1, maximum: 25, default: 10, description: "Maximum number of tender notices to return (1-25, default 10)." }
-      }
-    }
-  },
-  {
-    name: "resolve_fi_company_batch",
-    priceUsd: FI_RESOLVED_COMPANY_PRICE_USD,
-    apifyEvent: FI_BILLING_EVENT,
-    description:
-      "PAID ($0.05 per resolved company; $0.00 for preview/chains/not_found/already_resolved). Resolve Finnish companies (name/city/domain -> official PRH Y-tunnus) with zero false matches, chain/franchise safety, and per-entity dedup. MCP/x402 single call supports up to 5 rows; use Apify Actor batch for up to 500 rows or Apify datasetId.",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: ResolveFiCompanyBatchInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        clientId: { type: "string", description: "Caller client identifier for idempotency and audit isolation." },
-        batchId: { type: "string", description: "Optional batch identifier for grouping and replay." },
-        idempotencyKey: { type: "string", description: "Optional idempotency key to safely replay a batch without double-billing." },
-        rows: {
-          type: "array",
-          maxItems: 5,
-          items: { type: "object", additionalProperties: true },
-          description: "Array of up to 5 company input objects (name, city, domain, etc.) to resolve."
-        },
-        csvText: { type: "string", description: "Optional CSV text containing company rows when rows array is not provided." },
-        maxBatchBudgetUsd: { type: "number", minimum: 0, description: "Optional maximum USDC budget cap for this batch." },
-        previewOnly: { type: "boolean", default: false, description: "If true, returns resolution preview without billing (default false)." },
-        previewLimit: { type: "integer", minimum: 1, maximum: 10, default: 5, description: "Maximum number of preview rows to return (1-10, default 5)." },
-        allowedWriteFields: {
-          type: "array",
-          items: {
-            type: "string",
-            enum: ["officialName", "businessId", "registryStatus", "sourceRef", "checkedAt"]
-          },
-          description: "Optional whitelist of output fields to include in resolved records."
-        }
-      },
-      required: ["clientId"]
-    }
-  },
-  {
-    name: "eu_supplier_onboarding_audit",
-    priceUsd: 0.45,
-    apifyEvent: "eu-supplier-onboarding-audit",
-    description:
-      "Composite EU & Nordic supplier onboarding audit ($0.45): official PRH/Brreg KYB, EU VIES, Peppol readiness, latest financials, optional IBAN MOD-97 check, and a signed GO/HOLD/REJECT audit receipt ($0.00 on mandatory outage).",
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: EuSupplierOnboardingAuditInputSchema,
-    jsonSchema: {
-      type: "object",
-      properties: {
-        country: { type: "string", enum: ["FI", "NO"], description: "Supplier country code: FI or NO." },
-        companyId: { type: "string", description: "Finnish Y-tunnus (0112038-9) or Norwegian org.nr (923609016)." },
-        iban: { type: "string", description: "Optional supplier IBAN for MOD-97 checksum and country match check." },
-        requiredPeppolProfile: { type: "string", description: "Optional expected Peppol profile (e.g. BIS_BILLING_3_0)." },
-        includeFinancials: { type: "boolean", default: true, description: "Include latest PRH XBRL / Brreg Regnskap financials (default true)." }
-      },
-      required: ["country", "companyId"]
-    }
-  }
+  buildKybToolEntry("check_nordic_coverage", null, CheckCoverageInputSchema),
+  buildKybToolEntry("search_nordic_companies", "company-search", SearchCompaniesInputSchema),
+  buildKybToolEntry("verify_nordic_company", "company-kyb-verified", VerifyCompanyInputSchema),
+  buildKybToolEntry("get_nordic_financials", "company-financials", GetFinancialsInputSchema),
+  buildKybToolEntry("full_due_diligence", "company-full-dd", FullDueDiligenceInputSchema),
+  buildKybToolEntry("search_nordic_tenders", "tender-search", SearchTendersInputSchema),
+  buildKybToolEntry("preview_fi_company_batch", null, PreviewFiCompanyBatchInputSchema),
+  buildKybToolEntry("quote_fi_company_batch", null, QuoteFiCompanyBatchInputSchema),
+  buildKybToolEntry("resolve_fi_company_batch", FI_BILLING_EVENT, ResolveFiCompanyBatchInputSchema),
+  buildKybToolEntry("eu_supplier_onboarding_audit", "eu-supplier-onboarding-audit", EuSupplierOnboardingAuditInputSchema)
 ];
 
 export interface KybBillingDecision {
@@ -332,6 +199,20 @@ export function evaluateKybBillingDecision(
     return { billable: true, priceUsd, reason: "delivered" };
   }
 
+  if (toolName === "eu_supplier_onboarding_audit") {
+    const incompleteSources = Array.isArray(payload.incomplete_sources)
+      ? (payload.incomplete_sources as unknown[]).map(String)
+      : [];
+    if (payload.available === false || incompleteSources.length > 0) {
+      return {
+        billable: false,
+        priceUsd: 0,
+        reason: `incomplete_data:${incompleteSources.length > 0 ? incompleteSources.join(",") : "outage"}`
+      };
+    }
+    return { billable: true, priceUsd, reason: "delivered" };
+  }
+
   if (payload.available === false) {
     return { billable: false, priceUsd: 0, reason: "data_unavailable" };
   }
@@ -404,8 +285,85 @@ export async function executeTool(
       case "search_nordic_tenders":
         result = await searchNordicTenders(parsed.data, ctx);
         break;
+      case "preview_fi_company_batch": {
+        const previewArgs = parsed.data as z.infer<typeof PreviewFiCompanyBatchInputSchema>;
+        const parsedRows = Array.isArray(previewArgs.rows)
+          ? (previewArgs.rows as FiInputRow[])
+          : typeof previewArgs.csvText === "string"
+            ? parseFiCsvRows(previewArgs.csvText)
+            : null;
+        if (!parsedRows || parsedRows.length === 0) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: "Provide 1-5 rows or csvText to preview_fi_company_batch.",
+            recoveryHint: "Pass rows (1-5 items) or csvText."
+          });
+        }
+        if (parsedRows.length > 5) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: `preview_fi_company_batch supports 1-5 rows (received ${parsedRows.length}).`,
+            recoveryHint: "Send at most 5 rows per preview call."
+          });
+        }
+        const batchResult = await resolveFiCompanyBatch(
+          {
+            clientId: previewArgs.clientId ?? "preview-client",
+            rows: parsedRows,
+            previewOnly: true,
+            previewLimit: previewArgs.previewLimit ?? 5,
+            allowedWriteFields: previewArgs.allowedWriteFields
+          },
+          { providerContext: ctx }
+        );
+        result = {
+          ok: true,
+          ...(batchResult as unknown as Record<string, unknown>)
+        };
+        break;
+      }
+      case "quote_fi_company_batch": {
+        const quoteArgs = parsed.data as z.infer<typeof QuoteFiCompanyBatchInputSchema>;
+        const quoted = await createFiBatchQuote(
+          {
+            clientId: quoteArgs.clientId,
+            batchId: quoteArgs.batchId,
+            rows: quoteArgs.rows as FiInputRow[] | undefined,
+            csvText: quoteArgs.csvText,
+            maxBatchBudgetUsd: quoteArgs.maxBatchBudgetUsd,
+            allowedWriteFields: quoteArgs.allowedWriteFields
+          },
+          { providerContext: ctx, cache: ctx.cache }
+        );
+        if (!quoted.ok) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: `BUDGET_EXCEEDED: quoted $${quoted.error.quotedUsd} exceeds maxBatchBudgetUsd $${quoted.error.maxBatchBudgetUsd}`,
+            recoveryHint: "Increase maxBatchBudgetUsd or reduce batch size."
+          });
+        }
+        result = quoted as unknown as Record<string, unknown>;
+        break;
+      }
       case "resolve_fi_company_batch": {
         const batchArgs = parsed.data as z.infer<typeof ResolveFiCompanyBatchInputSchema>;
+        if (batchArgs.jobId) {
+          const jobRes = await executeFiBatchJob(
+            {
+              clientId: batchArgs.clientId,
+              jobId: batchArgs.jobId,
+              priceVersion: batchArgs.priceVersion,
+              idempotencyKey: batchArgs.idempotencyKey,
+              maxBatchBudgetUsd: batchArgs.maxBatchBudgetUsd,
+              rows: batchArgs.rows as FiInputRow[] | undefined,
+              csvText: batchArgs.csvText,
+              allowedWriteFields: batchArgs.allowedWriteFields
+            },
+            { providerContext: ctx, cache: ctx.cache }
+          );
+          result = jobRes as unknown as Record<string, unknown>;
+          break;
+        }
         const parsedRows = Array.isArray(batchArgs.rows)
           ? (batchArgs.rows as FiInputRow[])
           : typeof batchArgs.csvText === "string"
@@ -418,18 +376,18 @@ export async function executeTool(
             recoveryHint: "Pass rows (up to 5) or csvText, or use the Apify Actor batch mode for datasetId / up to 500 rows."
           });
         }
-        if (opts.paymentChannel === "x402" && !batchArgs.previewOnly && parsedRows.length > 1) {
+        if (!batchArgs.previewOnly && parsedRows.length > 1) {
           throw new ToolError({
             code: "INVALID_INPUT",
-            message: `Fixed-price x402 call ($0.05) supports 1 company per request so charge matches summary.totalChargedUsd (received ${parsedRows.length}).`,
-            recoveryHint: "Send 1 row per x402 call, set previewOnly:true (up to 5 rows, $0), or use Apify Actor action resolve_fi_company_batch (up to 500 rows, $0.05/resolved)."
+            message: `Fixed-price MCP/x402 call ($0.05) supports 1 company per request (received ${parsedRows.length}). Stage B will add bounded 5-20 row paid batches.`,
+            recoveryHint: "Send 1 row per call, use preview_fi_company_batch (1-5 rows, $0.00), or use Apify Actor action resolve_fi_company_batch (up to 500 rows, $0.05/resolved)."
           });
         }
         if (parsedRows.length > 5) {
           throw new ToolError({
             code: "INVALID_INPUT",
             message: `Single MCP/x402 call supports up to 5 rows (received ${parsedRows.length}).`,
-            recoveryHint: "Use Apify Actor action resolve_fi_company_batch for batches up to 500 rows or Apify datasetId."
+            recoveryHint: "Use preview_fi_company_batch (1-5 rows, $0.00) or Apify Actor action resolve_fi_company_batch (up to 500 rows)."
           });
         }
 
@@ -527,7 +485,7 @@ export async function executeTool(
 
     const decision = evaluateKybBillingDecision(entry.name, true, result, entry.priceUsd);
     if (result.available === undefined) {
-      result.available = decision.billable;
+      result.available = result.status !== "UNKNOWN";
     }
     result.billing_decision = {
       billable: decision.billable,
@@ -643,9 +601,21 @@ export function createNordicKybMcpServer(ctx: ProviderContext, telemetry?: Telem
     }
   );
 
+  const previewTool = NORDIC_KYB_TOOLS.find((t) => t.name === "preview_fi_company_batch")!;
+  server.tool(
+    "preview_fi_company_batch",
+    previewTool.description,
+    PreviewFiCompanyBatchInputSchema.shape,
+    async (args) => {
+      const res = await executeTool("preview_fi_company_batch", args, ctx, { telemetry, paymentChannel: "free" });
+      return { content: [{ type: "text", text: JSON.stringify(res.payload) }], isError: !res.ok };
+    }
+  );
+
+  const resolveBatchTool = NORDIC_KYB_TOOLS.find((t) => t.name === "resolve_fi_company_batch")!;
   server.tool(
     "resolve_fi_company_batch",
-    NORDIC_KYB_TOOLS[6]!.description,
+    resolveBatchTool.description,
     ResolveFiCompanyBatchInputSchema.shape,
     async (args) => {
       const res = await executeTool("resolve_fi_company_batch", args, ctx, { telemetry });
@@ -653,9 +623,10 @@ export function createNordicKybMcpServer(ctx: ProviderContext, telemetry?: Telem
     }
   );
 
+  const auditTool = NORDIC_KYB_TOOLS.find((t) => t.name === "eu_supplier_onboarding_audit")!;
   server.tool(
     "eu_supplier_onboarding_audit",
-    NORDIC_KYB_TOOLS[7]!.description,
+    auditTool.description,
     EuSupplierOnboardingAuditInputSchema.shape,
     async (args) => {
       const res = await executeTool("eu_supplier_onboarding_audit", args, ctx, { telemetry });

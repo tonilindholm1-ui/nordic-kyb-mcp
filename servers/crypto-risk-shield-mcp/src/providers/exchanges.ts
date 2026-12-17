@@ -15,6 +15,10 @@ export interface ExchangePerpFeed {
   openInterestUsd: number | null;
   volume24hUsd: number | null;
   maxLeverage: number | null;
+  fundingIntervalHours?: number;
+  observedAt?: string;
+  openInterestLagHours?: number;
+  openInterestNote?: string;
 }
 
 export interface ExchangeProviderContext {
@@ -106,7 +110,9 @@ async function fetchHyperliquidFeed(
     fundingRate8hPct: Math.round(hourlyFunding * 8 * 100 * 10000) / 10000,
     openInterestUsd: Number.isFinite(oiContracts) ? Math.round(oiContracts * markPriceUsd) : null,
     volume24hUsd: Number.isFinite(volUsd) ? Math.round(volUsd) : null,
-    maxLeverage: typeof u.maxLeverage === "number" ? u.maxLeverage : null
+    maxLeverage: typeof u.maxLeverage === "number" ? u.maxLeverage : null,
+    fundingIntervalHours: 1,
+    observedAt: new Date().toISOString()
   };
 }
 
@@ -135,9 +141,23 @@ async function fetchOkxFeed(
     ]);
 
     if (!fundRes.ok) return null;
-    const fundJson = (await fundRes.json()) as { data?: Array<{ fundingRate?: string }> };
-    const rate = Number(fundJson?.data?.[0]?.fundingRate);
+    const fundJson = (await fundRes.json()) as {
+      data?: Array<{ fundingRate?: string; fundingTime?: string; nextFundingTime?: string }>;
+    };
+    const fundRow = fundJson?.data?.[0];
+    const rate = Number(fundRow?.fundingRate);
     if (!Number.isFinite(rate)) return null;
+
+    const fundingTime = Number(fundRow?.fundingTime);
+    const nextFundingTime = Number(fundRow?.nextFundingTime);
+    const rawIntervalHours =
+      Number.isFinite(fundingTime) && Number.isFinite(nextFundingTime)
+        ? (nextFundingTime - fundingTime) / 3_600_000
+        : NaN;
+    const intervalHours =
+      Number.isFinite(rawIntervalHours) && rawIntervalHours >= 0.5 && rawIntervalHours <= 24
+        ? rawIntervalHours
+        : 8;
 
     let markPriceUsd = NaN;
     let volume24hUsd: number | null = null;
@@ -165,10 +185,12 @@ async function fetchOkxFeed(
       exchange: "okx",
       symbol,
       markPriceUsd,
-      fundingRate8hPct: Math.round(rate * 100 * 10000) / 10000,
+      fundingRate8hPct: Math.round(rate * (8 / intervalHours) * 100 * 10000) / 10000,
       openInterestUsd,
       volume24hUsd,
-      maxLeverage: null
+      maxLeverage: null,
+      fundingIntervalHours: intervalHours,
+      observedAt: new Date().toISOString()
     };
   } catch {
     return null;
@@ -211,11 +233,20 @@ async function fetchDeribitFeed(
       fundingRate8hPct: Math.round(funding8h * 100 * 10000) / 10000,
       openInterestUsd: typeof row?.open_interest === "number" ? Math.round(row.open_interest) : null,
       volume24hUsd: typeof row?.volume_usd === "number" ? Math.round(row.volume_usd) : null,
-      maxLeverage: null
+      maxLeverage: null,
+      fundingIntervalHours: 8,
+      observedAt: new Date().toISOString(),
+      openInterestLagHours: 8,
+      openInterestNote: "Deribit get_book_summary_by_instrument open_interest reflects an official 8-hour lag."
     };
   } catch {
     return null;
   }
+}
+
+interface CachedPerpFeeds {
+  feeds: ExchangePerpFeed[];
+  observedAt: string;
 }
 
 /**
@@ -226,12 +257,18 @@ async function fetchDeribitFeed(
 export async function fetchMultiExchangePerpFeeds(
   rawSymbol: string,
   ctx: ExchangeProviderContext
-): Promise<{ symbol: string; feeds: ExchangePerpFeed[]; cached: boolean }> {
+): Promise<{ symbol: string; feeds: ExchangePerpFeed[]; cached: boolean; observedAt: string }> {
   const symbol = normalizeSymbol(rawSymbol);
   const cacheKey = `risk:feeds:v1:${symbol}`;
-  const cached = await ctx.cache.get<ExchangePerpFeed[]>(cacheKey);
-  if (cached && cached.length > 0) {
-    return { symbol, feeds: cached, cached: true };
+  const cachedEntry = await ctx.cache.get<CachedPerpFeeds | ExchangePerpFeed[]>(cacheKey);
+  if (cachedEntry) {
+    if (Array.isArray(cachedEntry) && cachedEntry.length > 0) {
+      const observedAt = cachedEntry.find((f) => typeof f.observedAt === "string")?.observedAt ?? new Date().toISOString();
+      return { symbol, feeds: cachedEntry, cached: true, observedAt };
+    }
+    if (!Array.isArray(cachedEntry) && Array.isArray(cachedEntry.feeds) && cachedEntry.feeds.length > 0) {
+      return { symbol, feeds: cachedEntry.feeds, cached: true, observedAt: cachedEntry.observedAt };
+    }
   }
 
   const fetchImpl = ctx.fetchImpl ?? fetch;
@@ -241,7 +278,10 @@ export async function fetchMultiExchangePerpFeeds(
     fetchDeribitFeed(symbol, fetchImpl)
   ]);
 
-  const feeds = results.filter((f): f is ExchangePerpFeed => f !== null);
+  const observedAt = new Date().toISOString();
+  const feeds = results
+    .filter((f): f is ExchangePerpFeed => f !== null)
+    .map((f) => ({ ...f, observedAt: f.observedAt ?? observedAt }));
   if (feeds.length === 0) {
     throw new ToolError({
       code: "UPSTREAM_UNAVAILABLE",
@@ -251,6 +291,6 @@ export async function fetchMultiExchangePerpFeeds(
     });
   }
 
-  await ctx.cache.set(cacheKey, feeds, 30);
-  return { symbol, feeds, cached: false };
+  await ctx.cache.set(cacheKey, { feeds, observedAt }, 30);
+  return { symbol, feeds, cached: false, observedAt };
 }
