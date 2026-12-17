@@ -69,8 +69,8 @@ const LANDING_HTML = `<!doctype html>
       <article class="card">
         <div>
           <h2>Nordic KYB, Financials &amp; Onboarding Audit</h2>
-          <p>Official Finnish (PRH YTJ v3), Norwegian (Brreg), EU VIES, Peppol, EU TED public tenders, and the composite $0.45 EU Supplier Onboarding Audit with IBAN MOD-97 &amp; signed receipt.</p>
-          <div class="meta">POST https://kyb.heimostudio.com/tools/eu_supplier_onboarding_audit &bull; $0.05&ndash;$0.45 USDC</div>
+          <p>Official Finnish (PRH YTJ v3), Norwegian (Brreg), EU VIES, Peppol, EU TED public tenders, dynamic FI batch quoting via <code>/jobs/:jobId/pay</code>, and the composite $0.45 EU Supplier Onboarding Audit with IBAN MOD-97 &amp; signed receipt.</p>
+          <div class="meta">POST https://kyb.heimostudio.com/tools/quote_fi_company_batch &rarr; POST /jobs/:jobId/pay &bull; $0.05&ndash;$0.45 USDC</div>
         </div>
         <div class="links">
           <a href="https://kyb.heimostudio.com/preview">Free FI Preview</a>
@@ -109,8 +109,8 @@ const LANDING_HTML = `<!doctype html>
       <article class="card">
         <div>
           <h2>Crypto Risk &amp; Liquidation Shield</h2>
-          <p>Live multi-exchange perpetual funding, open interest, liquidation distance, 1% risk-cap &amp; -3% drawdown kill-switch across Hyperliquid, OKX, and Deribit.</p>
-          <div class="meta">POST https://risk.heimostudio.com/tools/get_funding_and_oi_snapshot &bull; $0.01&ndash;$0.05 USDC</div>
+          <p>Live multi-exchange perpetual funding, open interest, <code>get_funding_arbitrage_scanner</code>, liquidation distance, 1% risk-cap &amp; -3% drawdown kill-switch across Hyperliquid, OKX, and Deribit.</p>
+          <div class="meta">POST https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner &bull; $0.01&ndash;$0.05 USDC</div>
         </div>
         <div class="links">
           <a href="https://risk.heimostudio.com/">Overview &amp; Docs</a>
@@ -144,10 +144,15 @@ const LLMS_TXT = `# Heimo Studio — Nordic Verify MCP & x402 Suite
 
 const AGENT_CARD = {
   name: "Heimo Studio / Nordic Verify",
-  description: "Deterministic B2B compliance, KYB, Peppol SML/SMP, EU VAT, and EUDR MCP & x402 APIs.",
+  description: "Deterministic B2B compliance, KYB (/jobs/:jobId/pay), Peppol SML/SMP, EU VAT, EUDR, and Crypto Risk (get_funding_arbitrage_scanner) MCP & x402 APIs.",
   url: "https://heimostudio.com",
-  version: "0.4.3",
+  iconUrl: "https://heimostudio.com/icon.svg",
+  version: "0.5.0",
   provider: { organization: "Heimo Studio", url: "https://heimostudio.com", email: "support@heimostudio.com" },
+  featuredEndpoints: [
+    "https://kyb.heimostudio.com/jobs/:jobId/pay",
+    "https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner"
+  ],
   interfaces: {
     peppol: "https://peppol.heimostudio.com/.well-known/agent-card.json",
     kyb: "https://kyb.heimostudio.com/.well-known/agent-card.json",
@@ -157,9 +162,37 @@ const AGENT_CARD = {
   }
 };
 
+function buildSvgIcon(glyph, accent = "#38bdf8") {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Heimo Studio ${glyph}">
+  <rect width="64" height="64" rx="14" fill="#0b101b" />
+  <rect x="3" y="3" width="58" height="58" rx="11" fill="none" stroke="${accent}" stroke-width="2.5" />
+  <text x="32" y="38" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#eef2ff">${glyph}</text>
+</svg>`;
+}
+
+const SVG_ICONS = {
+  "/icon.svg": buildSvgIcon("HS", "#38bdf8"),
+  "/icons/kyb.svg": buildSvgIcon("KYB", "#34d399"),
+  "/icons/peppol.svg": buildSvgIcon("PEP", "#38bdf8"),
+  "/icons/vat.svg": buildSvgIcon("VAT", "#60a5fa"),
+  "/icons/eudr.svg": buildSvgIcon("EUDR", "#4ade80"),
+  "/icons/risk.svg": buildSvgIcon("RISK", "#f59e0b")
+};
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
+    const svg = SVG_ICONS[url.pathname];
+    if (svg) {
+      return new Response(svg, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+          "Access-Control-Allow-Origin": "*"
+        }
+      });
+    }
     if (url.pathname === "/health") {
       return Response.json({ status: "ok", service: "heimostudio-web" });
     }

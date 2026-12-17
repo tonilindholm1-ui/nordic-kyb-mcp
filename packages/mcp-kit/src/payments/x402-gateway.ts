@@ -25,9 +25,11 @@ import {
   extractPaymentNonceHash,
   extractX402Header,
   isValidRecipientAddress,
+  resolveRequestFacilitatorConfig,
   toCaip2Network,
   usdToUsdcAtomic,
   X402_CORS_HEADERS,
+  type X402ChallengeOptions,
   type X402Config,
   type X402Settler,
   type X402Verifier
@@ -59,6 +61,7 @@ export interface X402GatewayServiceMeta {
   tags: string[];
   apifyUrl: string;
   freeWebToolUrl?: string;
+  iconUrl?: string;
 }
 
 export interface X402GatewayToolResult {
@@ -124,6 +127,7 @@ export function buildWellKnownX402Manifest(
     serviceName: meta.serviceName,
     provider: meta.provider,
     description: meta.description,
+    ...(meta.iconUrl ? { iconUrl: meta.iconUrl } : {}),
     url: origin,
     origin,
     payTo: config.recipientAddress,
@@ -162,6 +166,7 @@ export function buildAgentCardManifest(
   return {
     name: meta.serviceName,
     description: meta.description,
+    ...(meta.iconUrl ? { iconUrl: meta.iconUrl } : {}),
     url: origin,
     version: meta.version,
     provider: {
@@ -510,7 +515,9 @@ export async function handleX402GatewayRoute(
     const bazaar = buildBazaarExtension({
       inputSchema: tool.jsonSchema,
       exampleInput: tool.exampleInput,
-      exampleOutput: tool.exampleOutput
+      exampleOutput: tool.exampleOutput,
+      outputSchema: tool.outputSchema,
+      iconUrl: opts.meta.iconUrl
     });
 
     let rawArgs: Record<string, unknown> = {};
@@ -595,6 +602,7 @@ export async function handleX402GatewayRoute(
           resourceUrl: url.toString(),
           description: tool.description,
           serviceName: opts.meta.serviceName,
+          iconUrl: opts.meta.iconUrl,
           tags: tool.tags ?? opts.meta.tags,
           bazaar
         };
@@ -700,8 +708,9 @@ export async function handleX402GatewayRoute(
           orderReservation = resv;
         }
 
+        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
         const verifier =
-          opts.verifier ?? createFacilitatorVerifier(opts.config, opts.fetchImpl);
+          opts.verifier ?? createFacilitatorVerifier(effectiveConfig, opts.fetchImpl);
         const verification = await verifier(paymentHeader, requirement);
         if (!verification.valid) {
           await orderReservation?.abort();
@@ -771,8 +780,9 @@ export async function handleX402GatewayRoute(
 
     if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
       await orderReservation?.markSettling(result.payload);
+      const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
       const settler =
-        opts.settler ?? createFacilitatorSettler(opts.config, opts.fetchImpl);
+        opts.settler ?? createFacilitatorSettler(effectiveConfig, opts.fetchImpl);
       const settlement = await settler(paymentHeader, requirement);
 
       if (!settlement.settled) {
@@ -807,6 +817,7 @@ export async function handleX402GatewayRoute(
             resourceUrl: url.toString(),
             description: tool.description,
             serviceName: opts.meta.serviceName,
+            iconUrl: opts.meta.iconUrl,
             tags: tool.tags ?? opts.meta.tags,
             bazaar
           }
@@ -969,6 +980,7 @@ export async function handleMcpJsonRpcRoute(
     let b2bKeyId: string | undefined;
     const requestedOrderId = extractOrderId(rawArgs, request);
     let orderReservation: Extract<D1OrderReservationResult, { status: "reserved" }> | null = null;
+    let mcpChallengeOpts: X402ChallengeOptions | undefined;
 
     if (toolEntry && toolEntry.priceUsd > 0 && opts.config.enabled) {
       const b2bResult = await verifyB2BApiKey(request, opts.b2bAuth);
@@ -1012,15 +1024,19 @@ export async function handleMcpJsonRpcRoute(
           toolName: toolEntry.name,
           inputSchema: toolEntry.jsonSchema,
           exampleInput: toolEntry.exampleInput,
-          exampleOutput: toolEntry.exampleOutput
+          exampleOutput: toolEntry.exampleOutput,
+          outputSchema: toolEntry.outputSchema,
+          iconUrl: opts.meta.iconUrl
         });
         const challengeOpts = {
           resourceUrl: url.toString(),
           description: toolEntry.description,
           serviceName: opts.meta.serviceName,
+          iconUrl: opts.meta.iconUrl,
           tags: toolEntry.tags ?? opts.meta.tags,
           bazaar: mcpBazaar
         };
+        mcpChallengeOpts = challengeOpts;
         requirement = buildX402Requirement({
           config: opts.config,
           priceUsd: toolEntry.priceUsd,
@@ -1132,8 +1148,9 @@ export async function handleMcpJsonRpcRoute(
           orderReservation = resv;
         }
 
+        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
         const verifier =
-          opts.verifier ?? createFacilitatorVerifier(opts.config, opts.fetchImpl);
+          opts.verifier ?? createFacilitatorVerifier(effectiveConfig, opts.fetchImpl);
         const verification = await verifier(paymentHeader, requirement);
         if (!verification.valid) {
           await orderReservation?.abort();
@@ -1186,8 +1203,9 @@ export async function handleMcpJsonRpcRoute(
 
     if (paymentChannel === "x402" && result.ok && result.billable && paymentHeader && requirement) {
       await orderReservation?.markSettling(result.payload);
+      const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
       const settler =
-        opts.settler ?? createFacilitatorSettler(opts.config, opts.fetchImpl);
+        opts.settler ?? createFacilitatorSettler(effectiveConfig, opts.fetchImpl);
       const settlement = await settler(paymentHeader, requirement);
 
       if (!settlement.settled) {
@@ -1199,7 +1217,8 @@ export async function handleMcpJsonRpcRoute(
         await result.onSettlementFailed?.(settlement.reason);
         return create402Response(
           requirement,
-          settlement.reason ?? "Payment settlement failed; tool result withheld"
+          settlement.reason ?? "Payment settlement failed; tool result withheld",
+          mcpChallengeOpts
         );
       }
 

@@ -2,10 +2,14 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tonilindholm1-ui/eudr-compliance-mcp",
   "title": "EUDR Pre-Flight Compliance & TRACES GeoJSON Validator MCP",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "EU EUDR (2023/1115) pre-flight: Annex I CN scope, country risk & TRACES WGS84 GeoJSON validator.",
   "websiteUrl": "https://eudr.heimostudio.com/",
   "icons": [
+    {
+      "src": "https://heimostudio.com/icons/eudr.svg",
+      "mimeType": "image/svg+xml"
+    },
     {
       "src": "https://raw.githubusercontent.com/tonilindholm1-ui/nordic-kyb-mcp/main/public-assets/icons/eudr-compliance-icon.png",
       "mimeType": "image/png"

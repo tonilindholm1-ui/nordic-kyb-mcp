@@ -1,10 +1,9 @@
 import {
   type CanonicalServiceMeta,
-  type CanonicalToolSpec,
-  DEFAULT_HEIMO_ICON_URL
+  type CanonicalToolSpec
 } from "@jarvis-marketplace/mcp-kit";
 
-export const NORDIC_KYB_SERVICE_VERSION = "0.4.1";
+export const NORDIC_KYB_SERVICE_VERSION = "0.5.0";
 export const NORDIC_KYB_PRICE_VERSION = "2026-12-17";
 
 export const NORDIC_KYB_SERVICE_META: CanonicalServiceMeta = {
@@ -17,7 +16,7 @@ export const NORDIC_KYB_SERVICE_META: CanonicalServiceMeta = {
   tags: ["kyb", "nordic", "finland", "norway", "financials", "tenders", "mcp", "x402"],
   apifyUrl: "https://apify.com/nordic-verify/nordic-kyb-mcp",
   freeWebToolUrl: "https://kyb.heimostudio.com/preview",
-  iconUrl: DEFAULT_HEIMO_ICON_URL
+  iconUrl: "https://heimostudio.com/icons/kyb.svg"
 };
 
 const BILLING_DECISION_SCHEMA: Record<string, unknown> = {
@@ -579,7 +578,8 @@ export const NORDIC_KYB_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
         jobId: { type: "string" },
         priceVersion: { type: "string" },
         quotedUsd: { type: "number" },
-        billableResolvedCount: { type: "integer" }
+        billableResolvedCount: { type: "integer" },
+        pay_url: { type: "string" }
       }
     },
     exampleInput: {
@@ -594,7 +594,8 @@ export const NORDIC_KYB_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
       rowCount: 1,
       billableResolvedCount: 1,
       unresolvedCount: 0,
-      quotedUsd: 0.05
+      quotedUsd: 0.05,
+      pay_url: "https://kyb.heimostudio.com/jobs/fijob_1234abcd5678ef90/pay"
     },
     negativeExampleOutput: {
       ok: false,

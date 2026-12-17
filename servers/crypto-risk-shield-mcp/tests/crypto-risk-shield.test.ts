@@ -66,6 +66,7 @@ describe("crypto-risk-shield-mcp", () => {
     const expected = [
       ["get_funding_and_oi_snapshot", "10000"],
       ["evaluate_position_liquidation_risk", "20000"],
+      ["get_funding_arbitrage_scanner", "20000"],
       ["portfolio_risk_shield_audit", "50000"]
     ] as const;
 
@@ -172,6 +173,112 @@ describe("crypto-risk-shield-mcp", () => {
       }
     );
     expect(res.status).toBe(400);
+    expect(settleCalls).toBe(0);
+  });
+
+  it("scans cross-exchange funding arbitrage spreads, ranks descending, and charges $0.00 on outage", async () => {
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("api.hyperliquid.xyz")) {
+        return new Response(
+          JSON.stringify([
+            {
+              universe: [
+                { name: "SOL", maxLeverage: 20 },
+                { name: "ARB", maxLeverage: 20 }
+              ]
+            },
+            [
+              // hourly funding: 0.0000125 * 8 * 100 = 0.01% (8h)
+              { markPx: "200", funding: "0.0000125", openInterest: "10000", dayNtlVlm: "100000000" },
+              // hourly funding: 0.00000625 * 8 * 100 = 0.005% (8h)
+              { markPx: "1.2", funding: "0.00000625", openInterest: "500000", dayNtlVlm: "50000000" }
+            ]
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("okx.com/api/v5/public/funding-rate")) {
+        // ARB: 0.03% (8h) => spread 2.5 bps; SOL: 0.015% (8h) => spread 0.5 bps
+        const rate = url.includes("ARB") ? "0.0003" : "0.00015";
+        return new Response(JSON.stringify({ data: [{ fundingRate: rate }] }), { status: 200 });
+      }
+      if (url.includes("okx.com/api/v5/public/open-interest")) {
+        return new Response(JSON.stringify({ data: [{ oiCcy: "5000" }] }), { status: 200 });
+      }
+      if (url.includes("okx.com/api/v5/market/ticker")) {
+        const last = url.includes("ARB") ? "1.2" : "200";
+        return new Response(JSON.stringify({ data: [{ last, volCcy24h: "1000" }] }), { status: 200 });
+      }
+      if (url.includes("deribit.com")) {
+        const mark = url.includes("ARB") ? 1.2 : 200;
+        return new Response(
+          JSON.stringify({
+            result: [{ mark_price: mark, funding_8h: 0.0001, open_interest: 100000000, volume_usd: 50000000 }]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const makeMemKv = () => {
+      const store = new Map<string, string>();
+      return {
+        async get(key: string) {
+          return store.get(key) ?? null;
+        },
+        async put(key: string, value: string) {
+          store.set(key, value);
+        }
+      };
+    };
+
+    const res = await handleWorkerRequest(
+      new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": "hs_live_risk_test_key" },
+        body: JSON.stringify({ symbols: ["SOL", "ARB"], minSpreadBps: 0.1 })
+      }),
+      { ...TEST_ENV, CACHE_KV: makeMemKv() },
+      { fetchImpl }
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.scanned_symbols_count).toBe(2);
+    expect(json.opportunities_count).toBe(2);
+    // ARB: Hyperliquid 0.005% vs OKX 0.03% => 0.025% = 2.5 bps
+    // SOL: Hyperliquid/Deribit 0.01% vs OKX 0.015% => 0.005% = 0.5 bps
+    expect(json.opportunities[0].symbol).toBe("ARB");
+    expect(json.opportunities[0].long_exchange).toBe("hyperliquid");
+    expect(json.opportunities[0].short_exchange).toBe("okx");
+    expect(json.opportunities[0].spread_8h_bps).toBe(2.5);
+    expect(json.opportunities[0].annualized_carry_pct).toBe(27.38);
+    expect(json.opportunities[1].symbol).toBe("SOL");
+    expect(json.opportunities[1].spread_8h_bps).toBe(0.5);
+    expect(json.top_opportunity.symbol).toBe("ARB");
+    expect(json.data_quality_notes.length).toBeGreaterThan(0);
+
+    // Outage -> $0.00 charged (0 settlements)
+    let settleCalls = 0;
+    const outageRes = await handleWorkerRequest(
+      new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": "dummy" },
+        body: JSON.stringify({ symbols: ["SUI", "HYPE"] })
+      }),
+      { ...TEST_ENV, CACHE_KV: makeMemKv() },
+      {
+        fetchImpl: makeExchangeFetch("outage"),
+        verifier: async () => ({ valid: true }),
+        settler: async () => {
+          settleCalls += 1;
+          return { settled: true, txHash: "0xshould_not_happen" };
+        }
+      }
+    );
+    expect(outageRes.status).toBe(400);
     expect(settleCalls).toBe(0);
   });
 });

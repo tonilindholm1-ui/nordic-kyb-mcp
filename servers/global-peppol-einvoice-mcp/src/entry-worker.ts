@@ -244,6 +244,7 @@ export async function handleWorkerRequest(
     return jsonResponse({
       name: "global-peppol-einvoice-mcp",
       version: SERVICE_VERSION,
+      iconUrl: SERVICE_META.iconUrl,
       transport: "streamable-http",
       endpoint: `${url.origin}/mcp`,
       payment: {

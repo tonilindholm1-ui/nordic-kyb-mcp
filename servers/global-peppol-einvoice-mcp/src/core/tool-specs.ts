@@ -1,11 +1,10 @@
 import {
   type CanonicalServiceMeta,
-  type CanonicalToolSpec,
-  DEFAULT_HEIMO_ICON_URL
+  type CanonicalToolSpec
 } from "@jarvis-marketplace/mcp-kit";
 import { REQUEST_CUSTOM_TOOL_SCHEMA } from "./demand-capture.js";
 
-export const GLOBAL_PEPPOL_SERVICE_VERSION = "0.4.3";
+export const GLOBAL_PEPPOL_SERVICE_VERSION = "0.5.0";
 export const GLOBAL_PEPPOL_PRICE_VERSION = "2026-12-17";
 
 export const GLOBAL_PEPPOL_SERVICE_META: CanonicalServiceMeta = {
@@ -18,7 +17,7 @@ export const GLOBAL_PEPPOL_SERVICE_META: CanonicalServiceMeta = {
   tags: ["peppol", "einvoice", "pint", "sml", "smp", "xrechnung", "cii", "mcp", "x402"],
   apifyUrl: "https://apify.com/nordic-verify/global-peppol-einvoice-mcp",
   freeWebToolUrl: "https://peppol.heimostudio.com/",
-  iconUrl: DEFAULT_HEIMO_ICON_URL
+  iconUrl: "https://heimostudio.com/icons/peppol.svg"
 };
 
 export const GLOBAL_PEPPOL_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [

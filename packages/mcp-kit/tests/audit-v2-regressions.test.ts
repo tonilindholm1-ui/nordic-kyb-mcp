@@ -5,8 +5,16 @@ import {
   InMemoryD1Database,
   InMemoryTelemetry,
   MemoryTtlCache,
+  PAYAI_FACILITATOR_URL,
+  X402_CORS_HEADERS,
+  buildAgentCardManifest,
+  buildBazaarExtension,
+  buildWellKnownX402Manifest,
+  buildX402Requirement,
+  create402Response,
   createFacilitatorSettler,
   handleX402GatewayRoute,
+  resolveRequestFacilitatorConfig,
   sha256Hex
 } from "../src/index.js";
 import { PeppolOrderReceiptStore } from "../../../servers/global-peppol-einvoice-mcp/src/core/order-receipt-store.js";
@@ -582,5 +590,123 @@ describe("Audit V2 P0 Inverted Regressions (Stage A)", () => {
       const exec2 = await executeFiBatchJob({ clientId: "c1", jobId: quote.jobId, priceVersion: quote.priceVersion }, { providerContext: { cache: bCache, fetchImpl: batchFetch }, cache: bCache });
       expect(exec2.replayed).toBe(true);
     }
+  });
+});
+
+describe("Wave 3: Bazaar outputSchema, iconUrl, and PayAI facilitator whitelist", () => {
+  it("emits resource.iconUrl, extensions.bazaar.iconUrl, info.output.schema, and schema.properties.output.properties.example.properties", async () => {
+    const outputSchema = {
+      type: "object",
+      properties: {
+        verified: { type: "boolean" },
+        companyName: { type: "string" }
+      },
+      required: ["verified"]
+    };
+    const iconUrl = "https://nordic-kyb.heimo.workers.dev/icon.png";
+    const bazaar = buildBazaarExtension({
+      inputSchema: { type: "object", properties: { name: { type: "string" } } },
+      exampleInput: { name: "Reaktor Group Oy" },
+      exampleOutput: { verified: true, companyName: "Reaktor Group Oy" },
+      outputSchema,
+      iconUrl
+    });
+
+    const req = buildX402Requirement({
+      config: {
+        enabled: true,
+        network: "base",
+        recipientAddress: ENV.X402_RECIPIENT_ADDRESS,
+        facilitatorUrl: "https://api.cdp.coinbase.com/platform/v2/x402"
+      },
+      priceUsd: 0.02,
+      resource: "https://nordic-kyb.heimo.workers.dev/tools/verify_nordic_company",
+      description: "Verify Nordic company"
+    });
+
+    const res = create402Response(req, undefined, {
+      resourceUrl: req.resource,
+      description: req.description,
+      serviceName: "Nordic KYB",
+      iconUrl,
+      bazaar
+    });
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as {
+      resource: { iconUrl?: string };
+      extensions: {
+        bazaar: {
+          iconUrl?: string;
+          info: { output: { schema?: Record<string, unknown> } };
+          schema: {
+            properties: {
+              output: {
+                properties: {
+                  example: { properties?: Record<string, unknown> };
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+
+    expect(body.resource.iconUrl).toBe(iconUrl);
+    expect(body.extensions.bazaar.iconUrl).toBe(iconUrl);
+    expect(body.extensions.bazaar.info.output.schema).toEqual(outputSchema);
+    expect(
+      Object.keys(body.extensions.bazaar.schema.properties.output.properties.example.properties ?? {})
+    ).toEqual(["verified", "companyName"]);
+
+    const meta = {
+      serviceId: "nordic-kyb",
+      serviceName: "Nordic KYB",
+      version: "1.0.0",
+      provider: "Heimo",
+      description: "Nordic KYB verification",
+      tags: ["kyb"],
+      apifyUrl: "https://apify.com/heimo",
+      iconUrl
+    };
+    const cfg = {
+      enabled: true,
+      network: "base" as const,
+      recipientAddress: ENV.X402_RECIPIENT_ADDRESS,
+      facilitatorUrl: PAYAI_FACILITATOR_URL
+    };
+    expect(buildWellKnownX402Manifest("https://kyb.local", meta, cfg, []).iconUrl).toBe(iconUrl);
+    expect(buildAgentCardManifest("https://kyb.local", meta, cfg, []).iconUrl).toBe(iconUrl);
+    expect(X402_CORS_HEADERS["Access-Control-Allow-Headers"]).toContain("X-X402-Facilitator");
+    expect(X402_CORS_HEADERS["Access-Control-Allow-Headers"]).toContain("X-Order-Id");
+  });
+
+  it("resolveRequestFacilitatorConfig switches to PayAI ONLY on X-X402-Facilitator: payai and ignores arbitrary URLs", () => {
+    const baseConfig = {
+      enabled: true,
+      network: "base" as const,
+      recipientAddress: ENV.X402_RECIPIENT_ADDRESS,
+      facilitatorUrl: "https://api.cdp.coinbase.com/platform/v2/x402",
+      facilitatorProvider: "coinbase-cdp" as const,
+      cdpCredentials: { apiKeyId: "kid", apiKeySecret: "ksec" }
+    };
+
+    const payaiResolved = resolveRequestFacilitatorConfig(
+      baseConfig,
+      new Headers({ "X-X402-Facilitator": " payai " })
+    );
+    expect(payaiResolved.facilitatorUrl).toBe("https://facilitator.payai.network");
+    expect(payaiResolved.facilitatorProvider).toBe("payai");
+    expect(payaiResolved.cdpCredentials).toBeUndefined();
+
+    const evilResolved = resolveRequestFacilitatorConfig(
+      baseConfig,
+      new Headers({ "X-X402-Facilitator": "https://evil.test" })
+    );
+    expect(evilResolved).toBe(baseConfig);
+    expect(evilResolved.facilitatorUrl).toBe("https://api.cdp.coinbase.com/platform/v2/x402");
+    expect(evilResolved.cdpCredentials).toEqual({ apiKeyId: "kid", apiKeySecret: "ksec" });
+
+    const defaultResolved = resolveRequestFacilitatorConfig(baseConfig, new Headers());
+    expect(defaultResolved).toBe(baseConfig);
   });
 });

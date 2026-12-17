@@ -2,10 +2,14 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tonilindholm1-ui/crypto-risk-shield-mcp",
   "title": "Crypto Risk, Funding & Liquidation Shield MCP",
-  "version": "0.1.0",
-  "description": "Multi-exchange crypto perpetual funding, open interest, liquidation & -3% drawdown shield API (x402 Base USDC).",
+  "version": "0.5.0",
+  "description": "Multi-exchange crypto perpetual funding, open interest, get_funding_arbitrage_scanner, liquidation & -3% drawdown shield API (x402 Base USDC).",
   "websiteUrl": "https://risk.heimostudio.com/",
   "icons": [
+    {
+      "src": "https://heimostudio.com/icons/risk.svg",
+      "mimeType": "image/svg+xml"
+    },
     {
       "src": "https://raw.githubusercontent.com/tonilindholm1-ui/nordic-kyb-mcp/main/public-assets/icons/nordic-kyb-icon.png",
       "mimeType": "image/png"

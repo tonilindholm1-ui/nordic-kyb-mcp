@@ -1,4 +1,9 @@
-# Heimo Studio / Nordic Verify — Kokonaistilanne ja Auditointiopas (9.12.2026)
+# Heimo Studio / Nordic Verify — Kokonaistilanne ja Auditointiopas (v0.5.0)
+
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-v0.5.0-blue)](https://registry.modelcontextprotocol.io/)
+[![Glama MCP](https://glama.ai/mcp/servers/tonilindholm1-ui/nordic-kyb-mcp/badges/score.svg)](https://glama.ai/mcp/servers/tonilindholm1-ui/nordic-kyb-mcp)
+[![x402-list](https://x402-list.com/badge/heimo-studio-global-peppol-pint-sml-smp-mcp.svg)](https://x402-list.com/)
+[![x402-list Uptime](https://x402-list.com/badge/heimo-studio-global-peppol-pint-sml-smp-mcp.svg?data=uptime)](https://x402-list.com/)
 
 > **Tarkoitus:** Riippumattoman kolmannen osapuolen auditointiin tarkoitettu tekninen ja kaupallinen kokonaiskuvaus: mitä on rakennettu, missä kaikki koodi sijaitsee, mitkä rajapinnat ovat livenä, mitkä testit on ajettu ja mitä seuraavaksi kannattaa optimoida.  
 > **Osa-alue:** Jarvis HQ → Porras 2 (`domains/ai-business/agent-marketplace`)  
@@ -28,15 +33,16 @@
 
 ## 2. Live-palvelut, päätepisteet ja hinnasto
 
-Kaikki 4 MCP/x402-palvelua vastaavat sekä uusilla **`*.heimostudio.com`**-osoitteilla että vanhoilla **`*.tonilindholm1.workers.dev`**-osoitteilla (`workers_dev = true`, nolla käyttökatkoa):
+Kaikki 5 MCP/x402-palvelua (`v0.5.0`) vastaavat sekä **`*.heimostudio.com`**-osoitteilla että **`*.tonilindholm1.workers.dev`**-osoitteilla (`workers_dev = true`, nolla käyttökatkoa):
 
 | Palvelu | Live-osoite & ilmainen työkalu | Työkalut & hinnat (Base USDC / Apify) | Viralliset tietolähteet |
 | :--- | :--- | :--- | :--- |
-| **Heimo Studio Web** (`servers/heimostudio-web`) | [heimostudio.com](https://heimostudio.com) | Pääsivu, `/llms.txt`, `/.well-known/agent-card.json`, `/health` | Kaikki 4 palvelua |
-| **Global Peppol PINT & SML/SMP MCP** (`servers/global-peppol-einvoice-mcp`, `v0.4.3`) | [peppol.heimostudio.com](https://peppol.heimostudio.com) *(ilmainen web-tarkistin)* | `check_peppol_coverage` (**$0.00**), `lookup_peppol_participant` (**$0.02**), `validate_global_einvoice` (**$0.04**), `get_einvoice_mandate_route` (**$0.02**), `request_custom_tool` (**$0.00** + `/status/:id`) | Live Peppol SML DNS NAPTR + SMP XML, Peppol Directory |
-| **Nordic KYB, Financials & Tenders MCP** (`servers/nordic-kyb-mcp`, `v0.4.1`) | [kyb.heimostudio.com/preview](https://kyb.heimostudio.com/preview) *(ilmainen FI-esikatselu)* | `check_nordic_coverage` (**$0.00**), `search_nordic_companies` (**$0.05**), `verify_nordic_company` (**$0.08**), `get_nordic_financials` (**$0.12**), `full_due_diligence` (**$0.15**), `search_nordic_tenders` (**$0.05**), `resolve_fi_company_batch` (**$0.05**/osuma) | FI PRH YTJ v3, PRH XBRL, NO Brreg Enhet & Regnskap v3, EU VIES, Peppol, EU TED v3 |
-| **EU & Nordic VAT, E-Invoice XML & Payment IDs** (`servers/nordic-vat-einvoice-mcp`, `v0.4.1`) | [vat.heimostudio.com/llms.txt](https://vat.heimostudio.com/llms.txt) | `check_validator_coverage` (**$0.00**), `validate_eu_vat_and_rules` (**$0.03**), `validate_einvoice_xml` (**$0.06**), `validate_nordic_payment_ids` (**$0.02**) | Live EU VIES, kansalliset ALV-säännöt, Finvoice 3.0 / Peppol BIS 3.0 / XRechnung |
-| **EUDR Pre-Flight & TRACES GeoJSON MCP** (`servers/eudr-compliance-mcp`, `v0.4.1`) | [eudr.heimostudio.com](https://eudr.heimostudio.com) *(ilmainen web-tarkistin)* | `check_eudr_coverage` (**$0.00**), `check_eudr_cn_scope` (**$0.02**), `get_eudr_country_risk` (**$0.02**), `validate_eudr_geojson` (**$0.04**), `eudr_preflight_assessment` (**$0.06**) | EU 2023/1115 Liite I (HS/CN), (EU) 2025/1093 maariski, EU TRACES WGS84 GeoJSON |
+| **Heimo Studio Web** (`servers/heimostudio-web`) | [heimostudio.com](https://heimostudio.com) | Pääsivu, `/llms.txt`, `/.well-known/agent-card.json`, `/health`, `/icons/*.svg` | Kaikki 5 palvelua |
+| **Global Peppol PINT & SML/SMP MCP** (`servers/global-peppol-einvoice-mcp`, `v0.5.0`) | [peppol.heimostudio.com](https://peppol.heimostudio.com) *(ilmainen web-tarkistin)* | `check_peppol_coverage` (**$0.00**), `lookup_peppol_participant` (**$0.02**), `validate_global_einvoice` (**$0.04**), `get_einvoice_mandate_route` (**$0.02**), `request_custom_tool` (**$0.00** + `/status/:id`) | Live Peppol SML DNS NAPTR + SMP XML, Peppol Directory |
+| **Nordic KYB, Financials & Tenders MCP** (`servers/nordic-kyb-mcp`, `v0.5.0`) | [kyb.heimostudio.com/preview](https://kyb.heimostudio.com/preview) *(ilmainen FI-esikatselu)* | `check_nordic_coverage` (**$0.00**), `search_nordic_companies` (**$0.05**), `verify_nordic_company` (**$0.08**), `get_nordic_financials` (**$0.12**), `full_due_diligence` (**$0.15**), `search_nordic_tenders` (**$0.05**), `preview_fi_company_batch` (**$0.00**), `quote_fi_company_batch` (**$0.00** + `POST /jobs/:jobId/pay`), `resolve_fi_company_batch` (**$0.05**/osuma), `eu_supplier_onboarding_audit` (**$0.45**) | FI PRH YTJ v3, PRH XBRL, NO Brreg Enhet & Regnskap v3, EU VIES, Peppol, EU TED v3 |
+| **EU & Nordic VAT, E-Invoice XML & Payment IDs** (`servers/nordic-vat-einvoice-mcp`, `v0.5.0`) | [vat.heimostudio.com/llms.txt](https://vat.heimostudio.com/llms.txt) | `check_validator_coverage` (**$0.00**), `validate_eu_vat_and_rules` (**$0.03**), `validate_einvoice_xml` (**$0.06**), `validate_nordic_payment_ids` (**$0.02**) | Live EU VIES, kansalliset ALV-säännöt, Finvoice 3.0 / Peppol BIS 3.0 / XRechnung |
+| **EUDR Pre-Flight & TRACES GeoJSON MCP** (`servers/eudr-compliance-mcp`, `v0.5.0`) | [eudr.heimostudio.com](https://eudr.heimostudio.com) *(ilmainen web-tarkistin)* | `check_eudr_coverage` (**$0.00**), `check_eudr_cn_scope` (**$0.02**), `get_eudr_country_risk` (**$0.02**), `validate_eudr_geojson` (**$0.04**), `eudr_preflight_assessment` (**$0.06**) | EU 2023/1115 Liite I (HS/CN), (EU) 2025/1093 maariski, EU TRACES WGS84 GeoJSON |
+| **Crypto Risk, Funding & Liquidation Shield MCP** (`servers/crypto-risk-shield-mcp`, `v0.5.0`) | [risk.heimostudio.com](https://risk.heimostudio.com) *(x402 Base USDC)* | `check_risk_coverage` (**$0.00**), `get_funding_and_oi_snapshot` (**$0.01**), `evaluate_position_liquidation_risk` (**$0.02**), `portfolio_risk_shield_audit` (**$0.05**), `get_funding_arbitrage_scanner` (**$0.02**) | Hyperliquid, OKX, Deribit (reaaliaikainen funding, OI, likvidaatio & arbitraasi) |
 
 Jokainen x402-palvelu tarjoaa koneellisen hakukerroksen osoitteissa:
 `/.well-known/x402`, `/.well-known/agent-card.json`, `/openapi.json`, `/llms.txt`, `/mcp` (Streamable HTTP JSON-RPC 2.0) ja `POST /tools/<työkalu>`.
@@ -53,15 +59,20 @@ Kaikki lähdekoodi sijaitsee hakemistossa `domains/ai-business/agent-marketplace
   - `src/payments/x402-gateway.ts`: `/.well-known/x402`, `/.well-known/agent-card.json`, `/openapi.json`, `/llms.txt` ja `POST /tools/*`-portti `extensions.bazaar`-skeemoineen.
   - `src/payments/apify.ts`: Apify Pay-Per-Event -laskutus idempotenssiavaimella.
   - `tests/mcp-kit.test.ts` & `tests/ledger-and-monitor.test.ts`: Yksikkötestit.
-- **`servers/`** — 5 itsenäistä palvelinta:
+- **`servers/`** — 6 itsenäistä palvelinta (5 maksullista MCP/x402-palvelinta + `heimostudio-web`):
   - `heimostudio-web/` (`worker.js`, `wrangler.toml`)
-  - `global-peppol-einvoice-mcp/` (`src/entry-worker.ts`, `src/entry-apify.ts`, `src/mcp/server.ts`, `src/core/sml-smp.ts`, `src/core/demand-capture.ts`, `tests/peppol-pilot.test.ts`, `tests/global-peppol.test.ts`)
-  - `nordic-kyb-mcp/` (`src/entry-worker.ts`, `src/core/fi-entity-resolver.ts`, `tests/`)
-  - `nordic-vat-einvoice-mcp/` (`src/entry-worker.ts`, `src/core/`, `tests/`)
-  - `eudr-compliance-mcp/` (`src/entry-worker.ts`, `src/core/`, `tests/`)
+  - `global-peppol-einvoice-mcp/` (`server.json` `v0.5.0`, `src/entry-worker.ts`, `src/entry-apify.ts`, `src/mcp/server.ts`, `src/core/sml-smp.ts`, `src/core/demand-capture.ts`, `tests/`)
+  - `nordic-kyb-mcp/` (`server.json` `v0.5.0`, `src/entry-worker.ts` sis. `POST /jobs/:jobId/pay`, `src/core/fi-entity-resolver.ts`, `tests/`)
+  - `nordic-vat-einvoice-mcp/` (`server.json` `v0.5.0`, `src/entry-worker.ts`, `src/core/`, `tests/`)
+  - `eudr-compliance-mcp/` (`server.json` `v0.5.0`, `src/entry-worker.ts`, `src/core/`, `tests/`)
+  - `crypto-risk-shield-mcp/` (`server.json` `v0.5.0`, `src/entry-worker.ts`, `src/core/risk-shield.ts` sis. `get_funding_arbitrage_scanner`, `tests/`)
+- **Hakemisto- ja julkaisukonfiguraatio:**
+  - `glama.json`: Glama-ylläpitäjätunniste (`tonilindholm1-ui`).
+  - `.github/workflows/publish-mcp-registry.yml`: Automaattinen GitHub OIDC -julkaisu viralliseen MCP Registryyn kaikille 5 `servers/*/server.json`-manifestille.
 - **`scripts/`** — Julkaisu-, valvonta- ja testiskriptit:
   - `apify-health-monitor.mjs`: Tarkistaa 4 Workeria, 5 viranomaisrajapintaa, Apify Storen (`includeUnrunnableActors=true`), PayAI Bazaarin, Coinbase Bazaarin, `x402-list.com`in ja Base USDC -saldon.
-  - `x402-bazaar-smoke.mjs`: Tarkistaa kaikkien `8` live-osoitteen (`4 × *.heimostudio.com` + `4 × *.workers.dev`) discovery-reitit ja HTTP `402` Bazaar-otsakkeet.
+  - `activate-bazaar-v2.mjs`: 21 CDP-reitin (`$1.38`) ja 13 PayAI-reitin (`$0.46`) pre-flight-auditointi + EIP-3009-aktivointi (`--mode dry-run` / `--mode execute --target cdp|payai|both`).
+  - `eval-autonomous-buyer.mjs`: 18 tehtävän (`T1`–`T18`) synteettinen ostaja- ja suojatesti (sis. `get_funding_arbitrage_scanner` ja dynaaminen `POST /jobs/:jobId/pay`).
   - `setup-cdp-secrets.ps1` & `verify-cdp-auth.mjs`: Validoi CDP API -avaimen ja syöttää salaisuudet Cloudflare Workerseihin.
   - `peppol-60case-benchmark.mjs`: 60 tapauksen lukittu Peppol-kilpailukoe.
   - `unified-event-ledger.mjs`: 18-kenttäinen tapahtumakirjanpito (`is_test` erottelee omat ajot ulkoisista ostajista).

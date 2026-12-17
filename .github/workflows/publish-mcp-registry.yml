@@ -1,0 +1,54 @@
+name: Publish MCP Registry
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "servers/*/server.json"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish-registry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download mcp-publisher (Linux x86_64)
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp
+          chmod +x /tmp/mcp-publisher
+          sudo mv /tmp/mcp-publisher /usr/local/bin/mcp-publisher
+          mcp-publisher --version || true
+
+      - name: Login to MCP Registry via GitHub OIDC
+        run: mcp-publisher login github-oidc
+
+      - name: Validate and publish all 5 server.json manifests
+        run: |
+          set -euo pipefail
+          for manifest in servers/*/server.json; do
+            echo "=== Validating ${manifest} ==="
+            mcp-publisher validate "${manifest}"
+            echo "=== Publishing ${manifest} ==="
+            set +e
+            output=$(mcp-publisher publish "${manifest}" 2>&1)
+            status=$?
+            set -e
+            echo "${output}"
+            if [ "${status}" -ne 0 ]; then
+              if echo "${output}" | grep -qiE "already exists|already published|same version|409"; then
+                echo "Skipping ${manifest}: version already published."
+              else
+                echo "Failed to publish ${manifest} (exit ${status})"
+                exit "${status}"
+              fi
+            fi
+          done

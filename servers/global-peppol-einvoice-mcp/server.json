@@ -2,10 +2,14 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tonilindholm1-ui/global-peppol-einvoice-mcp",
   "title": "Global Peppol PINT & EU/APAC E-Invoice + Live SML/SMP MCP",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Live Peppol SML/SMP lookup, PINT/BIS 3.0/XRechnung/CII XML validator & 2026-2027 mandates.",
   "websiteUrl": "https://peppol.heimostudio.com/",
   "icons": [
+    {
+      "src": "https://heimostudio.com/icons/peppol.svg",
+      "mimeType": "image/svg+xml"
+    },
     {
       "src": "https://raw.githubusercontent.com/tonilindholm1-ui/nordic-kyb-mcp/main/public-assets/icons/global-peppol-icon.png",
       "mimeType": "image/png"

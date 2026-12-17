@@ -29,7 +29,8 @@ export const EXPECTED_CATALOG = Object.freeze({
   risk: {
     get_funding_and_oi_snapshot: "10000",
     evaluate_position_liquidation_risk: "20000",
-    portfolio_risk_shield_audit: "50000"
+    portfolio_risk_shield_audit: "50000",
+    get_funding_arbitrage_scanner: "20000"
   }
 });
 

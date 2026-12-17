@@ -17,52 +17,27 @@ import {
   type SettlementMetricsStore,
   type TelemetrySink,
   toCaip2Network,
+  toGatewayToolSpecs,
   X402_CORS_HEADERS,
   type X402Config,
   type X402GatewayRouteOptions,
-  type X402GatewayServiceMeta,
   type X402GatewayToolSpec,
   type X402Settler,
   type X402Verifier
 } from "@jarvis-marketplace/mcp-kit";
+import {
+  NORDIC_VAT_CANONICAL_TOOLS,
+  NORDIC_VAT_SERVICE_META,
+  NORDIC_VAT_SERVICE_VERSION
+} from "./core/tool-specs.js";
 import { executeVatTool, VAT_EINVOICE_TOOLS, type VatValidatorContext } from "./mcp/server.js";
 
-export const SERVICE_VERSION = "0.4.1";
+export const SERVICE_VERSION = NORDIC_VAT_SERVICE_VERSION;
 
-const SERVICE_META: X402GatewayServiceMeta = {
-  serviceId: "nordic-vat-einvoice-mcp",
-  serviceName: "EU & Nordic VAT, Finvoice/Peppol XML & IBAN Validator MCP",
-  version: SERVICE_VERSION,
-  provider: "Heimo Studio (Nordic Verify)",
-  description:
-    "Deterministic EU-27 & Norway VAT rules, live EU VIES check, Finnish AVL 8c construction reverse-charge, Finvoice 3.0 & Peppol BIS 3.0 XML validation, and IBAN/RF/KID/OCR payment ID checksums.",
-  tags: ["vat", "vies", "einvoice", "finvoice", "peppol", "iban", "nordic", "mcp", "x402"],
-  apifyUrl: "https://apify.com/nordic-verify/nordic-vat-einvoice-mcp"
-};
-
-const TOOL_EXAMPLES: Record<string, Record<string, unknown>> = {
-  check_validator_coverage: { country: "FI" },
-  validate_eu_vat_and_rules: {
-    vatId: "FI01120389",
-    sellerCountry: "FI",
-    buyerCountry: "FI",
-    isConstructionService: false,
-    checkLiveVies: true
-  },
-  validate_einvoice_xml: {
-    xml: "<Invoice><cbc:ID>INV-1</cbc:ID><cbc:IssueDate>2026-12-08</cbc:IssueDate><cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode><cac:AccountingSupplierParty><cac:Party><cac:PartyLegalEntity><cbc:RegistrationName>A</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:AccountingSupplierParty><cac:AccountingCustomerParty><cac:Party><cac:PartyLegalEntity><cbc:RegistrationName>B</cbc:RegistrationName></cac:PartyLegalEntity></cac:Party></cac:AccountingCustomerParty><cac:TaxTotal><cbc:TaxAmount>0</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal><cbc:LineExtensionAmount>10</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount>10</cbc:TaxExclusiveAmount><cbc:PayableAmount>10</cbc:PayableAmount></cac:LegalMonetaryTotal><cac:InvoiceLine><cbc:LineExtensionAmount>10</cbc:LineExtensionAmount></cac:InvoiceLine></Invoice>"
-  },
-  validate_nordic_payment_ids: { iban: "FI2112345600000785", reference: "12344", referenceType: "FI_VIITE" }
-};
+const SERVICE_META = NORDIC_VAT_SERVICE_META;
 
 function getGatewayTools(): X402GatewayToolSpec[] {
-  return VAT_EINVOICE_TOOLS.map((t) => ({
-    name: t.name,
-    description: t.description,
-    priceUsd: t.priceUsd,
-    jsonSchema: t.jsonSchema as Record<string, unknown>,
-    exampleInput: TOOL_EXAMPLES[t.name] ?? {}
-  }));
+  return toGatewayToolSpecs(NORDIC_VAT_CANONICAL_TOOLS);
 }
 
 export interface WorkerEnv {

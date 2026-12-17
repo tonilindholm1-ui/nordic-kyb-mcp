@@ -15,61 +15,28 @@ import {
   type SettlementMetricsStore,
   type TelemetrySink,
   toCaip2Network,
+  toGatewayToolSpecs,
   X402_CORS_HEADERS,
   type X402Config,
   type X402GatewayRouteOptions,
-  type X402GatewayServiceMeta,
   type X402GatewayToolSpec,
   type X402Settler,
   type X402Verifier
 } from "@jarvis-marketplace/mcp-kit";
+import {
+  EUDR_CANONICAL_TOOLS,
+  EUDR_SERVICE_META,
+  EUDR_SERVICE_VERSION
+} from "./core/tool-specs.js";
 import { EUDR_TOOLS, executeEudrTool } from "./mcp/server.js";
 import { EUDR_FREE_TOOL_HTML } from "./web-ui.js";
 
-export const SERVICE_VERSION = "0.4.1";
+export const SERVICE_VERSION = EUDR_SERVICE_VERSION;
 
-const SERVICE_META: X402GatewayServiceMeta = {
-  serviceId: "eudr-compliance-mcp",
-  serviceName: "EUDR Pre-Flight Compliance & TRACES GeoJSON Validator MCP",
-  version: SERVICE_VERSION,
-  provider: "Heimo Studio (Nordic Verify)",
-  description:
-    "EU Deforestation Regulation (EU) 2023/1115 & (EU) 2025/2650 Annex I HS/CN scope, (EU) 2025/1093 country risk tiers, and EU TRACES WGS84 GeoJSON validator.",
-  tags: ["eudr", "deforestation", "traces", "geojson", "esg", "compliance", "mcp", "x402"],
-  apifyUrl: "https://apify.com/nordic-verify/eudr-compliance-mcp",
-  freeWebToolUrl: "https://eudr.heimostudio.com/"
-};
-
-const TOOL_EXAMPLES: Record<string, Record<string, unknown>> = {
-  check_eudr_coverage: {},
-  check_eudr_cn_scope: { cnCode: "151110" },
-  get_eudr_country_risk: { countryCode: "MY" },
-  validate_eudr_geojson: {
-    commodity: "oil_palm",
-    geojson: {
-      type: "Polygon",
-      coordinates: [
-        [
-          [101.686855, 3.139003],
-          [101.690855, 3.139003],
-          [101.690855, 3.142003],
-          [101.686855, 3.142003],
-          [101.686855, 3.139003]
-        ]
-      ]
-    }
-  },
-  eudr_preflight_assessment: { cnCode: "151110", countryCode: "MY", enterpriseSize: "MEDIUM_OR_LARGE" }
-};
+const SERVICE_META = EUDR_SERVICE_META;
 
 function getGatewayTools(): X402GatewayToolSpec[] {
-  return EUDR_TOOLS.map((t) => ({
-    name: t.name,
-    description: t.description,
-    priceUsd: t.priceUsd,
-    jsonSchema: t.jsonSchema as Record<string, unknown>,
-    exampleInput: TOOL_EXAMPLES[t.name] ?? {}
-  }));
+  return toGatewayToolSpecs(EUDR_CANONICAL_TOOLS);
 }
 
 export interface WorkerEnv {

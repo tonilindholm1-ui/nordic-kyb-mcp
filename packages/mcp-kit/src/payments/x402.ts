@@ -10,12 +10,13 @@ export type X402Caip2Network = "eip155:8453" | "eip155:84532";
 export type X402FacilitatorProvider = "coinbase-cdp" | "payai" | "custom";
 
 export const ZERO_EVM_ADDRESS = "0x0000000000000000000000000000000000000000";
+export const PAYAI_FACILITATOR_URL = "https://facilitator.payai.network";
 
 export const X402_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, X-PAYMENT, PAYMENT-SIGNATURE, X-Offer-Id, X-Parent-Order-Id",
+    "Content-Type, Authorization, X-PAYMENT, PAYMENT-SIGNATURE, X-Offer-Id, X-Parent-Order-Id, X-X402-Facilitator, X-Order-Id",
   "Access-Control-Expose-Headers":
     "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-REQUIRED, X-PAYMENT-RESPONSE, EXTENSION-RESPONSES"
 };
@@ -46,7 +47,7 @@ export function resolveX402ConfigFromEnv(env: X402EnvLike): X402Config {
 
   const facilitatorUrl = hasCdpCredentials
     ? env.X402_CDP_FACILITATOR_URL?.trim() || CDP_FACILITATOR_URL
-    : env.X402_FACILITATOR_URL?.trim() || "https://facilitator.payai.network";
+    : env.X402_FACILITATOR_URL?.trim() || PAYAI_FACILITATOR_URL;
 
   const facilitatorProvider: X402FacilitatorProvider = hasCdpCredentials
     ? "coinbase-cdp"
@@ -66,6 +67,26 @@ export function resolveX402ConfigFromEnv(env: X402EnvLike): X402Config {
       ? { cdpCredentials: { apiKeyId: cdpKeyId!, apiKeySecret: cdpKeySecret! } }
       : {})
   };
+}
+
+/**
+ * Strictly whitelists per-request facilitator overrides.
+ * Only `X-X402-Facilitator: payai` switches to PAYAI_FACILITATOR_URL;
+ * any other value (including arbitrary URLs) is ignored.
+ */
+export function resolveRequestFacilitatorConfig(
+  baseConfig: X402Config,
+  requestHeaders: Headers
+): X402Config {
+  if (requestHeaders.get("x-x402-facilitator")?.trim().toLowerCase() === "payai") {
+    return {
+      ...baseConfig,
+      facilitatorUrl: PAYAI_FACILITATOR_URL,
+      facilitatorProvider: "payai",
+      cdpCredentials: undefined
+    };
+  }
+  return baseConfig;
 }
 
 export interface X402PaymentRequirement {
@@ -92,6 +113,7 @@ export interface X402PaymentRequirementV2 {
 }
 
 export interface X402BazaarExtension {
+  iconUrl?: string;
   info: {
     input: {
       type: "http";
@@ -102,6 +124,7 @@ export interface X402BazaarExtension {
     output: {
       type: "json";
       example: Record<string, unknown>;
+      schema?: Record<string, unknown>;
     };
   };
   schema: Record<string, unknown>;
@@ -111,6 +134,7 @@ export interface X402ChallengeOptions {
   resourceUrl?: string;
   description?: string;
   serviceName?: string;
+  iconUrl?: string;
   tags?: string[];
   mimeType?: "application/json";
   bazaar?: X402BazaarExtension;
@@ -247,13 +271,41 @@ export function toV2Requirement(req: X402PaymentRequirement): X402PaymentRequire
   };
 }
 
+function buildBazaarOutput(
+  exampleOutput: Record<string, unknown>,
+  outputSchema?: Record<string, unknown>
+): {
+  infoOutput: X402BazaarExtension["info"]["output"];
+  schemaOutput: Record<string, unknown>;
+} {
+  return {
+    infoOutput: {
+      type: "json",
+      example: exampleOutput,
+      ...(outputSchema ? { schema: outputSchema } : {})
+    },
+    schemaOutput: {
+      type: "object",
+      required: ["type"],
+      properties: {
+        type: { type: "string", const: "json" },
+        example: outputSchema ?? { type: "object" }
+      }
+    }
+  };
+}
+
 export function buildBazaarExtension(opts: {
   inputSchema: Record<string, unknown>;
   exampleInput: Record<string, unknown>;
   exampleOutput?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  iconUrl?: string;
 }): X402BazaarExtension {
   const exampleOutput = opts.exampleOutput ?? { ok: true };
+  const { infoOutput, schemaOutput } = buildBazaarOutput(exampleOutput, opts.outputSchema);
   return {
+    ...(opts.iconUrl ? { iconUrl: opts.iconUrl } : {}),
     info: {
       input: {
         type: "http",
@@ -261,10 +313,7 @@ export function buildBazaarExtension(opts: {
         bodyType: "json",
         body: opts.exampleInput
       },
-      output: {
-        type: "json",
-        example: exampleOutput
-      }
+      output: infoOutput
     },
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -282,14 +331,7 @@ export function buildBazaarExtension(opts: {
           },
           additionalProperties: false
         },
-        output: {
-          type: "object",
-          required: ["type"],
-          properties: {
-            type: { type: "string", const: "json" },
-            example: { type: "object" }
-          }
-        }
+        output: schemaOutput
       }
     }
   };
@@ -300,9 +342,13 @@ export function buildMcpBazaarExtension(opts: {
   inputSchema: Record<string, unknown>;
   exampleInput: Record<string, unknown>;
   exampleOutput?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  iconUrl?: string;
 }): X402BazaarExtension {
   const exampleOutput = opts.exampleOutput ?? { ok: true };
+  const { infoOutput, schemaOutput } = buildBazaarOutput(exampleOutput, opts.outputSchema);
   return {
+    ...(opts.iconUrl ? { iconUrl: opts.iconUrl } : {}),
     info: {
       input: {
         type: "http",
@@ -318,10 +364,7 @@ export function buildMcpBazaarExtension(opts: {
           }
         }
       },
-      output: {
-        type: "json",
-        example: exampleOutput
-      }
+      output: infoOutput
     },
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -355,14 +398,7 @@ export function buildMcpBazaarExtension(opts: {
           },
           additionalProperties: false
         },
-        output: {
-          type: "object",
-          required: ["type"],
-          properties: {
-            type: { type: "string", const: "json" },
-            example: { type: "object" }
-          }
-        }
+        output: schemaOutput
       }
     }
   };
@@ -381,6 +417,7 @@ export function create402Response(
     mimeType: opts.mimeType ?? requirement.mimeType
   };
   if (opts.serviceName) resourceObj.serviceName = opts.serviceName;
+  if (opts.iconUrl) resourceObj.iconUrl = opts.iconUrl;
   if (opts.tags && opts.tags.length > 0) resourceObj.tags = opts.tags;
 
   const v2Payload: Record<string, unknown> = {

@@ -6,6 +6,16 @@ export const FundingSnapshotInputSchema = z.object({
   symbol: z.string().min(2).max(20).describe("Crypto base ticker symbol (e.g. BTC, ETH, SOL, ARB, SUI).")
 });
 
+export const FundingArbScannerInputSchema = z.object({
+  symbols: z
+    .array(z.string().min(2).max(20))
+    .min(2)
+    .max(10)
+    .optional()
+    .default(["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"]),
+  minSpreadBps: z.number().min(0).max(10000).optional().default(0)
+});
+
 export const PositionRiskInputSchema = z.object({
   symbol: z.string().min(2).max(20).describe("Crypto perpetual symbol (e.g. BTC, ETH, SOL)."),
   side: z.enum(["LONG", "SHORT"]).describe("Position direction: LONG or SHORT."),
@@ -344,5 +354,71 @@ export async function auditPortfolioRiskShield(
     positions: evaluatedPositions,
     receipt_sha256: toHex(receiptDigest),
     checked_at: checkedAt
+  };
+}
+
+export function computeFundingArbitrageScanner(
+  entries: Array<{ symbol: string; feeds: ExchangePerpFeed[]; cached: boolean; observedAt?: string }>,
+  minSpreadBps = 0
+) {
+  const servedAt = new Date().toISOString();
+  const servedMs = Date.parse(servedAt);
+
+  const opportunities = entries
+    .filter((entry) => entry.feeds.length >= 2)
+    .map((entry) => {
+      let minFeed = entry.feeds[0]!;
+      let maxFeed = entry.feeds[0]!;
+      for (const feed of entry.feeds) {
+        if (feed.fundingRate8hPct < minFeed.fundingRate8hPct) minFeed = feed;
+        if (feed.fundingRate8hPct > maxFeed.fundingRate8hPct) maxFeed = feed;
+      }
+      const minF = minFeed.fundingRate8hPct;
+      const maxF = maxFeed.fundingRate8hPct;
+      const spread_8h_bps = Math.round((maxF - minF) * 100 * 100) / 100;
+      const annualized_carry_pct = Math.round((maxF - minF) * 3 * 365 * 100) / 100;
+      const source_observed_at =
+        entry.observedAt ??
+        entry.feeds.find((f) => typeof f.observedAt === "string")?.observedAt ??
+        servedAt;
+      const observedMs = Date.parse(source_observed_at);
+      const cache_age_seconds =
+        Number.isFinite(observedMs) && Number.isFinite(servedMs)
+          ? Math.max(0, Math.round((servedMs - observedMs) / 1000))
+          : 0;
+
+      return {
+        symbol: entry.symbol,
+        long_exchange: minFeed.exchange,
+        short_exchange: maxFeed.exchange,
+        long_funding_8h_pct: minF,
+        short_funding_8h_pct: maxF,
+        spread_8h_bps,
+        annualized_carry_pct,
+        exchanges_count: entry.feeds.length,
+        cached: entry.cached,
+        source_observed_at,
+        cache_age_seconds
+      };
+    })
+    .filter((opp) => opp.spread_8h_bps >= minSpreadBps)
+    .sort((a, b) => b.spread_8h_bps - a.spread_8h_bps);
+
+  const data_quality_notes: string[] = [];
+  if (entries.some((e) => e.feeds.some((f) => f.exchange === "deribit"))) {
+    data_quality_notes.push(
+      "Deribit get_book_summary_by_instrument open_interest reflects an official 8-hour lag."
+    );
+  }
+
+  return {
+    ok: true as const,
+    available: true as const,
+    opportunities,
+    scanned_symbols_count: entries.length,
+    opportunities_count: opportunities.length,
+    top_opportunity: opportunities[0] ?? null,
+    served_at: servedAt,
+    data_quality_notes
   };
 }

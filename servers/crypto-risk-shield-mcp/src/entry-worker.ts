@@ -2,24 +2,31 @@ import {
   createMcpX402WorkerHandler,
   type FactoryWorkerEnv,
   formatMcpError,
+  toGatewayToolSpecs,
   ToolError
 } from "@jarvis-marketplace/mcp-kit";
 import {
   auditPortfolioRiskShield,
   computeFundingAndOiSnapshot,
+  computeFundingArbitrageScanner,
   evaluatePositionLiquidationRisk,
+  FundingArbScannerInputSchema,
   FundingSnapshotInputSchema,
   PortfolioAuditInputSchema,
   PositionRiskInputSchema
 } from "./core/risk-shield.js";
 import {
+  CRYPTO_RISK_CANONICAL_TOOLS,
+  CRYPTO_RISK_SERVICE_META,
+  CRYPTO_RISK_SERVICE_VERSION
+} from "./core/tool-specs.js";
+import {
   fetchMultiExchangePerpFeeds,
   normalizeSymbol,
   SUPPORTED_CRYPTO_SYMBOLS
 } from "./providers/exchanges.js";
-import { CRYPTO_RISK_TOOLS } from "./mcp/server.js";
 
-export const SERVICE_VERSION = "0.1.0";
+export const SERVICE_VERSION = CRYPTO_RISK_SERVICE_VERSION;
 export const POLICY_VERSION = "2026-12-17";
 
 export interface CryptoRiskWorkerEnv extends FactoryWorkerEnv {
@@ -50,6 +57,7 @@ const LANDING_HTML = `<!doctype html>
     <h1>Crypto Risk, Funding &amp; Liquidation Shield API</h1>
     <p>Deterministic multi-exchange perpetual funding, open interest, liquidation distance, and -3.0% daily drawdown shield for AI trading agents. Backed by live Hyperliquid, OKX, and Deribit feeds ($0.00 on total exchange outage).</p>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/get_funding_and_oi_snapshot</code> &mdash; <strong>$0.01 USDC</strong></div>
+    <div class="card"><code>POST https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner</code> &mdash; <strong>$0.02 USDC</strong></div>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/evaluate_position_liquidation_risk</code> &mdash; <strong>$0.02 USDC</strong></div>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/portfolio_risk_shield_audit</code> &mdash; <strong>$0.05 USDC</strong></div>
     <p><a href="https://heimostudio.com">Heimo Studio Home</a> &bull; <a href="/llms.txt">llms.txt</a> &bull; <a href="/.well-known/x402">.well-known/x402</a> &bull; <a href="/reliability/index">Reliability Index</a></p>
@@ -58,18 +66,8 @@ const LANDING_HTML = `<!doctype html>
 </html>`;
 
 export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEnv>({
-  meta: {
-    serviceId: "crypto-risk-shield-mcp",
-    serviceName: "Heimo Studio — Crypto Risk & Liquidation Shield MCP",
-    version: SERVICE_VERSION,
-    provider: "Heimo Studio (Nordic Verify)",
-    description:
-      "Live multi-exchange crypto perpetual funding, open interest, liquidation risk, and -3.0% daily drawdown shield API for AI agents.",
-    tags: ["crypto", "risk", "funding", "liquidation", "hyperliquid", "okx", "deribit", "mcp", "x402"],
-    apifyUrl: "https://apify.com/nordic-verify",
-    freeWebToolUrl: "https://risk.heimostudio.com/"
-  },
-  tools: CRYPTO_RISK_TOOLS,
+  meta: CRYPTO_RISK_SERVICE_META,
+  tools: toGatewayToolSpecs(CRYPTO_RISK_CANONICAL_TOOLS),
   landingHtml: LANDING_HTML,
   executeTool: async ({ toolName, args, cache, env, fetchImpl }) => {
     try {
@@ -93,7 +91,8 @@ export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEn
               check_risk_coverage: 0,
               get_funding_and_oi_snapshot: 0.01,
               evaluate_position_liquidation_risk: 0.02,
-              portfolio_risk_shield_audit: 0.05
+              portfolio_risk_shield_audit: 0.05,
+              get_funding_arbitrage_scanner: 0.02
             }
           }
         };
@@ -152,6 +151,39 @@ export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEn
         );
         const snapshots = new Map(feedEntries);
         const payload = await auditPortfolioRiskShield(parsed.data, snapshots);
+        return { ok: true, billable: true, payload };
+      }
+
+      if (toolName === "get_funding_arbitrage_scanner") {
+        const parsed = FundingArbScannerInputSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: `Invalid parameters: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+            recoveryHint: "Provide 2..10 valid symbols and optional minSpreadBps >= 0."
+          });
+        }
+        const uniqueSymbols = [...new Set(parsed.data.symbols.map((s) => normalizeSymbol(s)))];
+        const settled = await Promise.all(
+          uniqueSymbols.map(async (sym) => {
+            try {
+              return await fetchMultiExchangePerpFeeds(sym, { cache, fetchImpl });
+            } catch {
+              return null;
+            }
+          })
+        );
+        const entries = settled.filter((e): e is NonNullable<typeof e> => e !== null);
+        const multiFeedEntries = entries.filter((e) => e.feeds.length >= 2);
+        if (multiFeedEntries.length === 0) {
+          throw new ToolError({
+            code: "UPSTREAM_UNAVAILABLE",
+            message: "No scanned symbols had >= 2 live exchange feeds available for funding arbitrage.",
+            recoveryHint: "Retry shortly when at least two exchanges (Hyperliquid, OKX, Deribit) are reachable.",
+            retryable: true
+          });
+        }
+        const payload = computeFundingArbitrageScanner(entries, parsed.data.minSpreadBps);
         return { ok: true, billable: true, payload };
       }
 

@@ -138,5 +138,47 @@ export const CRYPTO_RISK_TOOLS: readonly FactoryToolDefinition[] = [
       idempotentHint: true,
       openWorldHint: true
     }
+  },
+  {
+    name: "get_funding_arbitrage_scanner",
+    description:
+      "PAID ($0.02 USDC). Scan 2-10 crypto perpetual symbols across Hyperliquid, OKX, and Deribit to rank cross-exchange delta-neutral funding arbitrage spreads (8h bps & annualized carry %).",
+    priceUsd: 0.02,
+    jsonSchema: {
+      type: "object",
+      properties: {
+        symbols: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 2,
+          maxItems: 10,
+          default: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+          description: "2 to 10 crypto perpetual base ticker symbols to scan."
+        },
+        minSpreadBps: {
+          type: "number",
+          minimum: 0,
+          maximum: 10000,
+          default: 0,
+          description: "Optional minimum 8h funding spread threshold in basis points (default 0)."
+        }
+      }
+    },
+    exampleInput: {
+      symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+      minSpreadBps: 0.5
+    },
+    exampleOutput: {
+      ok: true,
+      available: true,
+      scanned_symbols_count: 6,
+      opportunities_count: 1
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
   }
 ];

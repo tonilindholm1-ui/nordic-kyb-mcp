@@ -10,7 +10,7 @@ routes = [
 
 [vars]
 POLICY_VERSION = "2026-12-17-a2a-v2"
-BUILD_SHA = "129dfbb"
+BUILD_SHA = "d7bce96"
 X402_ENABLED = "true"
 X402_NETWORK = "base"
 X402_FACILITATOR_URL = "https://facilitator.payai.network"

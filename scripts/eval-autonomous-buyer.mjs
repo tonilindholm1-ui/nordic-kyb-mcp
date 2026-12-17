@@ -68,14 +68,17 @@ function createMockFetch({ prhOutage = false } = {}) {
           headers: { "Content-Type": "application/json" }
         });
       }
-      if (url.includes("0112038-9")) {
+      const decodedUrl = decodeURIComponent(url).toLowerCase();
+      if (url.includes("0112038-9") || decodedUrl.includes("reaktor")) {
         return new Response(
           JSON.stringify({
             totalResults: 1,
             companies: [
               {
                 businessId: { value: "0112038-9", registrationDate: "1995-01-01" },
-                names: [{ name: "Reaktor Group Oy", type: "1" }],
+                names: [{ name: "Reaktor Group Oy", type: "1", version: 1 }],
+                status: "2",
+                tradeRegisterStatus: "1",
                 companyForms: [{ descriptions: [{ languageCode: "3", description: "Limited company" }] }],
                 mainBusinessLine: { type: "62010", descriptions: [{ languageCode: "3", description: "Computer programming" }] },
                 registeredEntries: [
@@ -91,13 +94,21 @@ function createMockFetch({ prhOutage = false } = {}) {
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
       }
+      if (decodedUrl.includes("nonexistent") || decodedUrl.includes("k-market")) {
+        return new Response(
+          JSON.stringify({ totalResults: 0, companies: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
       return new Response(
         JSON.stringify({
           totalResults: 1,
           companies: [
             {
               businessId: { value: "2618307-1", registrationDate: "2014-05-01" },
-              names: [{ name: "Kinnarin Sähkö Oy", type: "1" }],
+              names: [{ name: "Kinnarin Sähkö Oy", type: "1", version: 1 }],
+              status: "2",
+              tradeRegisterStatus: "1",
               companyForms: [{ descriptions: [{ languageCode: "3", description: "Limited company" }] }],
               mainBusinessLine: { type: "43210", descriptions: [{ languageCode: "3", description: "Electrical installation" }] },
               registeredEntries: [{ register: "1", type: "1" }],
@@ -157,13 +168,34 @@ function createMockFetch({ prhOutage = false } = {}) {
     if (url.includes("api.hyperliquid.xyz")) {
       return new Response(
         JSON.stringify([
-          { universe: [{ name: "BTC", maxLeverage: 50 }] },
-          [{ funding: "0.00012", openInterest: "15000", markPx: "95000" }]
+          { universe: [{ name: "BTC", maxLeverage: 50 }, { name: "ETH", maxLeverage: 50 }] },
+          [
+            { funding: "0.00012", openInterest: "15000", markPx: "95000" },
+            { funding: "0.00015", openInterest: "12000", markPx: "3400" }
+          ]
         ]),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     }
     if (url.includes("okx.com")) {
+      if (url.includes("market/ticker")) {
+        return new Response(
+          JSON.stringify({
+            code: "0",
+            data: [{ last: "95005", instId: "BTC-USDT-SWAP" }]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("open-interest")) {
+        return new Response(
+          JSON.stringify({
+            code: "0",
+            data: [{ oiUsd: "1200000000" }]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
       return new Response(
         JSON.stringify({
           code: "0",
@@ -175,7 +207,7 @@ function createMockFetch({ prhOutage = false } = {}) {
     if (url.includes("deribit.com")) {
       return new Response(
         JSON.stringify({
-          result: [{ instrument_name: "BTC-PERPETUAL", mark_price: 95010, open_interest: 420000000, current_funding: 0.00008 }]
+          result: [{ instrument_name: "BTC-PERPETUAL", mark_price: 95010, open_interest: 420000000, current_funding: 0.00008, funding_8h: 0.00008 }]
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -721,6 +753,178 @@ export async function runAutonomousBuyerEval() {
     return { jobId: quote.jobId, quotedUsd: quote.quotedUsd, statuses };
   });
 
+  // 17. get_funding_arbitrage_scanner ($0.02 paid + $0.00 outage protection)
+  await runTask("T17", "get_funding_arbitrage_scanner ($0.02 paid + $0.00 outage)", async () => {
+    const res402 = await handleRiskWorker(
+      new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: ["BTC", "ETH"], minSpreadBps: 0 })
+      }),
+      sharedEnv,
+      { fetchImpl: createMockFetch() }
+    );
+    assert(res402.status === 402, `expected 402 for get_funding_arbitrage_scanner, got ${res402.status}`);
+    const pr402 = JSON.parse(Buffer.from(res402.headers.get("payment-required"), "base64").toString("utf8"));
+    const accept402 = pr402?.accepts?.[0];
+    assert(String(accept402?.amount ?? accept402?.maxAmountRequired) === "20000", "expected $0.02 (20000 atomic) challenge");
+
+    let paidSettlerCalls = 0;
+    const paidRes = await handleRiskWorker(
+      new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-SIGNATURE": makeSignedPaymentHeader("nonce-t17-paid")
+        },
+        body: JSON.stringify({ symbols: ["BTC", "ETH"], minSpreadBps: 0 })
+      }),
+      createWorkerEnv(),
+      {
+        fetchImpl: createMockFetch(),
+        verifier: async () => ({ valid: true, payer: PAYER_ADDRESS }),
+        settler: async () => {
+          paidSettlerCalls++;
+          return { settled: true, state: "settled", txHash: "0xt17_arb_tx" };
+        },
+        metricsStore: new MemorySettlementMetricsStore("crypto-risk-shield-mcp")
+      }
+    );
+    const paidJson = await paidRes.json();
+    assert(paidRes.status === 200 && paidJson.ok === true, `expected 200 ok:true for arbitrage scanner, got ${paidRes.status}`);
+    assert(paidSettlerCalls === 1, `expected 1 settler call, got ${paidSettlerCalls}`);
+
+    let outageSettlerCalls = 0;
+    const outageKv = new Map();
+    const outageFetch = async () =>
+      new Response(JSON.stringify({ error: "Exchange outage" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" }
+      });
+    const outageRes = await handleRiskWorker(
+      new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-SIGNATURE": makeSignedPaymentHeader("nonce-t17-outage")
+        },
+        body: JSON.stringify({ symbols: ["BTC", "ETH"], minSpreadBps: 0 })
+      }),
+      {
+        ...createWorkerEnv(),
+        CACHE_KV: {
+          async get(k) { return outageKv.get(k) ?? null; },
+          async put(k, v) { outageKv.set(k, v); }
+        }
+      },
+      {
+        fetchImpl: outageFetch,
+        verifier: async () => ({ valid: true, payer: PAYER_ADDRESS }),
+        settler: async () => {
+          outageSettlerCalls++;
+          return { settled: true, state: "settled", txHash: "0xshould_not_settle" };
+        },
+        metricsStore: new MemorySettlementMetricsStore("crypto-risk-shield-mcp")
+      }
+    );
+    assert(outageRes.status === 503 || outageRes.status === 400 || outageRes.status === 200, `unexpected outage status ${outageRes.status}`);
+    assert(outageSettlerCalls === 0, `expected 0 settler calls during exchange outage, got ${outageSettlerCalls}`);
+
+    return { paidStatus: paidRes.status, paidSettlerCalls, outageStatus: outageRes.status, outageSettlerCalls };
+  });
+
+  // 18. Dynamic POST /jobs/:jobId/pay 402 -> pay -> idempotent replay
+  await runTask("T18", "Dynamic POST /jobs/:jobId/pay 402 -> pay -> replay", async () => {
+    const kvMap = new Map();
+    const jobEnv = {
+      ...createWorkerEnv(),
+      CACHE_KV: {
+        async get(k) { return kvMap.get(k) ?? null; },
+        async put(k, v) { kvMap.set(k, v); }
+      }
+    };
+    const batchRows = [
+      { rowId: "r1", name: "Reaktor Group Oy", city: "Helsinki" },
+      { rowId: "r2", name: "Kinnarin Sähkö Oy", city: "Järvenpää" },
+      { rowId: "r3", name: "K-Market Kamppi", city: "Helsinki" },
+      { rowId: "r4", name: "Nonexistent Ghost Firm Oy", city: "Turku" },
+      { rowId: "r5", businessId: "invalid-ytunnus" }
+    ];
+
+    const quoteRes = await handleKybWorker(
+      new Request("https://kyb.heimostudio.com/tools/quote_fi_company_batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId: "eval-buyer-t18", rows: batchRows, maxBatchBudgetUsd: 0.20 })
+      }),
+      jobEnv,
+      { fetchImpl: createMockFetch() }
+    );
+    const quoteJson = await quoteRes.json();
+    assert(quoteRes.status === 200 && quoteJson.ok === true && quoteJson.jobId, "expected valid quote_fi_company_batch response");
+    assert(quoteJson.quotedUsd > 0, `expected quotedUsd > 0, got ${quoteJson.quotedUsd}`);
+
+    const payUrl = `https://kyb.heimostudio.com/jobs/${quoteJson.jobId}/pay`;
+    const challengeRes = await handleKybWorker(
+      new Request(payUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+      jobEnv,
+      { fetchImpl: createMockFetch() }
+    );
+    assert(challengeRes.status === 402, `expected 402 on ${payUrl}, got ${challengeRes.status}`);
+    const prHeader = challengeRes.headers.get("payment-required");
+    assert(Boolean(prHeader), "missing PAYMENT-REQUIRED header on /jobs/:jobId/pay");
+    const prDecoded = JSON.parse(Buffer.from(prHeader, "base64").toString("utf8"));
+    const expectedAtomic = String(Math.round(quoteJson.quotedUsd * 1_000_000));
+    const challengedAtomic = String(prDecoded?.accepts?.[0]?.amount ?? prDecoded?.accepts?.[0]?.maxAmountRequired ?? "");
+    assert(challengedAtomic === expectedAtomic, `expected ${expectedAtomic} atomic, got ${challengedAtomic}`);
+
+    let settlerCalls = 0;
+    const deps = {
+      fetchImpl: createMockFetch(),
+      verifier: async () => ({ valid: true, payer: PAYER_ADDRESS }),
+      settler: async () => {
+        settlerCalls++;
+        return { settled: true, state: "settled", txHash: "0xt18_batch_tx" };
+      },
+      metricsStore: new MemorySettlementMetricsStore("nordic-kyb-mcp")
+    };
+
+    const paidRes = await handleKybWorker(
+      new Request(payUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-SIGNATURE": makeSignedPaymentHeader("nonce-t18")
+        },
+        body: "{}"
+      }),
+      jobEnv,
+      deps
+    );
+    const paidJson = await paidRes.json();
+    assert(paidRes.status === 200 && paidJson.ok === true, `expected 200 ok:true on paid /jobs/:jobId/pay, got ${paidRes.status}`);
+    assert(settlerCalls === 1, `expected 1 settlement, got ${settlerCalls}`);
+
+    const replayRes = await handleKybWorker(
+      new Request(payUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-SIGNATURE": makeSignedPaymentHeader("nonce-t18-replay")
+        },
+        body: "{}"
+      }),
+      jobEnv,
+      deps
+    );
+    const replayJson = await replayRes.json();
+    assert(replayRes.status === 200 && replayJson.ok === true, `expected 200 on replay, got ${replayRes.status}`);
+    assert(replayJson.replayed === true && replayJson.billable === false, "expected replayed:true and billable:false on replay");
+    assert(settlerCalls === 1, `expected 0 additional settlements on replay, got ${settlerCalls}`);
+
+    return { jobId: quoteJson.jobId, quotedUsd: quoteJson.quotedUsd, settlerCalls };
+  });
+
   const passed = results.filter((r) => r.ok).length;
   const failed = results.length - passed;
   return {
@@ -736,5 +940,5 @@ const isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import
 if (isMain) {
   const summary = await runAutonomousBuyerEval();
   console.log(JSON.stringify(summary, null, 2));
-  process.exit(summary.failed === 0 && summary.total === 16 ? 0 : 1);
+  process.exit(summary.failed === 0 && summary.total === 18 ? 0 : 1);
 }

@@ -2,10 +2,14 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tonilindholm1-ui/nordic-vat-einvoice-mcp",
   "title": "EU & Nordic VAT, Finvoice/Peppol XML & Payment Reference Validator MCP",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "EU-27 & Nordic VAT rules (live VIES), Finvoice 3.0 & Peppol XML validator, IBAN/RF/KID/OCR.",
   "websiteUrl": "https://vat.heimostudio.com/",
   "icons": [
+    {
+      "src": "https://heimostudio.com/icons/vat.svg",
+      "mimeType": "image/svg+xml"
+    },
     {
       "src": "https://raw.githubusercontent.com/tonilindholm1-ui/nordic-kyb-mcp/main/public-assets/icons/nordic-vat-icon.png",
       "mimeType": "image/png"

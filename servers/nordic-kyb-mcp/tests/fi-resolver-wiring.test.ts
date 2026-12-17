@@ -358,4 +358,168 @@ describe("resolve_fi_company_batch production wiring", () => {
     const replayJson = (await replayRes.json()) as { fromCache?: boolean };
     expect(replayJson.fromCache).toBe(true);
   });
+
+  it("quotes via quote_fi_company_batch -> 402 for exact quotedUsd on POST /jobs/:jobId/pay -> settles once -> replays with 0 settlements", async () => {
+    const env = {
+      X402_ENABLED: "true",
+      X402_NETWORK: "base" as const,
+      X402_RECIPIENT_ADDRESS: "0xe4E0E6f6fa7a69A9aa4977E8D579f122fFe5Ba3d"
+    };
+    const twoCompanyFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("avoindata.prh.fi/opendata-ytj-api/v3/companies")) {
+        const nameQuery = (new URL(url).searchParams.get("name") ?? "").toLowerCase();
+        if (nameQuery.includes("reaktor")) {
+          return new Response(
+            JSON.stringify({
+              totalResults: 1,
+              companies: [
+                {
+                  businessId: { value: "0112038-9" },
+                  names: [{ name: "Reaktor Group Oy", type: "1", version: 1 }],
+                  status: "2",
+                  tradeRegisterStatus: "1",
+                  registeredEntries: [{ register: "1", type: "1" }],
+                  addresses: [{ type: 1, postOffices: [{ city: "HELSINKI", languageCode: "1" }] }]
+                }
+              ]
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (nameQuery.includes("supercell")) {
+          return new Response(
+            JSON.stringify({
+              totalResults: 1,
+              companies: [
+                {
+                  businessId: { value: "2336509-6" },
+                  names: [{ name: "Supercell Oy", type: "1", version: 1 }],
+                  status: "2",
+                  tradeRegisterStatus: "1",
+                  registeredEntries: [{ register: "1", type: "1" }],
+                  addresses: [{ type: 1, postOffices: [{ city: "HELSINKI", languageCode: "1" }] }]
+                }
+              ]
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+      }
+      return new Response(JSON.stringify({ totalResults: 0, companies: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    };
+
+    const okVerifier = async () => ({ valid: true });
+    let settleCalls = 0;
+    const okSettler = async () => {
+      settleCalls++;
+      return { settled: true, state: "settled" as const, txHash: "0xjob_pay_tx_01" };
+    };
+
+    // 1. Unknown jobId -> 404 JOB_NOT_FOUND
+    const missingRes = await handleWorkerRequest(
+      new Request("https://kyb.heimostudio.com/jobs/fibatch_missing9999/pay", {
+        method: "POST"
+      }),
+      env
+    );
+    expect(missingRes.status).toBe(404);
+    const missingJson = (await missingRes.json()) as { ok: boolean; error: { code: string } };
+    expect(missingJson.ok).toBe(false);
+    expect(missingJson.error.code).toBe("JOB_NOT_FOUND");
+
+    // 2. Create immutable quote via quote_fi_company_batch ($0.10 for 2 resolved companies)
+    const quoteRes = await handleWorkerRequest(
+      new Request("https://kyb.heimostudio.com/tools/quote_fi_company_batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: "quote-pay-client",
+          rows: [
+            { rowId: "r1", name: "Reaktor Group Oy", city: "Helsinki" },
+            { rowId: "r2", name: "Supercell Oy", city: "Helsinki" }
+          ]
+        })
+      }),
+      env,
+      { fetchImpl: twoCompanyFetch }
+    );
+    expect(quoteRes.status).toBe(200);
+    const quoteJson = (await quoteRes.json()) as {
+      ok: boolean;
+      jobId: string;
+      quotedUsd: number;
+      pay_url: string;
+    };
+    expect(quoteJson.ok).toBe(true);
+    expect(quoteJson.jobId).toMatch(/^fibatch_/);
+    expect(quoteJson.quotedUsd).toBe(0.1);
+    expect(quoteJson.pay_url).toBe(`https://kyb.heimostudio.com/jobs/${quoteJson.jobId}/pay`);
+
+    // 3. Unpaid POST /jobs/:jobId/pay -> 402 PAYMENT-REQUIRED for exact quotedUsd ($0.10 = 100000)
+    const challengeRes = await handleWorkerRequest(
+      new Request(quoteJson.pay_url, { method: "POST" }),
+      env,
+      { fetchImpl: twoCompanyFetch, verifier: okVerifier, settler: okSettler }
+    );
+    expect(challengeRes.status).toBe(402);
+    const prHeader = challengeRes.headers.get("payment-required");
+    expect(prHeader).toBeTruthy();
+    const decodedChallenge = JSON.parse(Buffer.from(prHeader!, "base64").toString("utf8")) as {
+      accepts: Array<{ amount: string }>;
+      resource: { iconUrl?: string };
+    };
+    expect(decodedChallenge.accepts[0]?.amount).toBe("100000");
+    expect(decodedChallenge.resource.iconUrl).toBe("https://heimostudio.com/icons/kyb.svg");
+    expect(settleCalls).toBe(0);
+
+    // 4. Paid POST /jobs/:jobId/pay -> settles once and returns 200 with PAYMENT-RESPONSE
+    const paidRes = await handleWorkerRequest(
+      new Request(quoteJson.pay_url, {
+        method: "POST",
+        headers: { "PAYMENT-SIGNATURE": "sig_job_pay_1" }
+      }),
+      env,
+      { fetchImpl: twoCompanyFetch, verifier: okVerifier, settler: okSettler }
+    );
+    expect(paidRes.status).toBe(200);
+    expect(settleCalls).toBe(1);
+    expect(paidRes.headers.get("payment-response")).toBeTruthy();
+    const paidJson = (await paidRes.json()) as {
+      ok: boolean;
+      jobId: string;
+      chargedUsd: number;
+      replayed: boolean;
+      settlementRef: string | null;
+    };
+    expect(paidJson.ok).toBe(true);
+    expect(paidJson.jobId).toBe(quoteJson.jobId);
+    expect(paidJson.chargedUsd).toBe(0.1);
+    expect(paidJson.replayed).toBe(false);
+    expect(paidJson.settlementRef).toBe("0xjob_pay_tx_01");
+
+    // 5. Repeat POST /jobs/:jobId/pay -> replays with 0 additional settlements!
+    const replayPayRes = await handleWorkerRequest(
+      new Request(quoteJson.pay_url, {
+        method: "POST",
+        headers: { "PAYMENT-SIGNATURE": "sig_job_pay_1" }
+      }),
+      env,
+      { fetchImpl: twoCompanyFetch, verifier: okVerifier, settler: okSettler }
+    );
+    expect(replayPayRes.status).toBe(200);
+    expect(settleCalls).toBe(1);
+    expect(replayPayRes.headers.get("payment-response")).toBeTruthy();
+    const replayPayJson = (await replayPayRes.json()) as {
+      ok: boolean;
+      replayed: boolean;
+      billable: boolean;
+    };
+    expect(replayPayJson.ok).toBe(true);
+    expect(replayPayJson.replayed).toBe(true);
+    expect(replayPayJson.billable).toBe(false);
+  });
 });
