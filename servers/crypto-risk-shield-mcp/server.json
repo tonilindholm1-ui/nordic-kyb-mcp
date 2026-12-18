@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tonilindholm1-ui/crypto-risk-shield-mcp",
   "title": "Crypto Risk, Funding & Liquidation Shield MCP",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Crypto perp funding, OI, arbitrage scanner, liquidation & -3% drawdown shield API (x402 USDC).",
   "websiteUrl": "https://risk.heimostudio.com/",
   "icons": [

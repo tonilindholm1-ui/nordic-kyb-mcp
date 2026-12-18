@@ -79,6 +79,13 @@ export function checkNordicCoverage(input: z.infer<typeof CheckCoverageInputSche
       get_nordic_financials: 0.12,
       full_due_diligence: 0.15,
       search_nordic_tenders: 0.05
+    },
+    next_recommended_paid_call: {
+      tool: "search_nordic_companies",
+      url: "https://kyb.heimostudio.com/tools/search_nordic_companies",
+      price_usd: 0.05,
+      why: "Search official PRH (FI) or Brreg (NO) registries to resolve companyId before KYB verification.",
+      example_input: { country: "FI", name: "Reaktor", limit: 3 }
     }
   };
 }

@@ -180,7 +180,14 @@ export async function executeEudrTool(
           minDecimals: 6,
           fourHectareRule: "Plots > 4 ha require Polygon/MultiPolygon; <= 4 ha (or cattle establishments) may use Point."
         },
-        disclaimer: "Informational pre-flight validation only; not official EU TRACES DDS submission or legal advice."
+        disclaimer: "Informational pre-flight validation only; not official EU TRACES DDS submission or legal advice.",
+        next_recommended_paid_call: {
+          tool: "check_eudr_cn_scope",
+          url: "https://eudr.heimostudio.com/tools/check_eudr_cn_scope",
+          price_usd: 0.02,
+          why: "Check whether an HS/CN product code falls under EU EUDR Annex I scope.",
+          example_input: { cnCode: "440711" }
+        }
       };
       record(true, false);
       return { ok: true, billable: false, payload };

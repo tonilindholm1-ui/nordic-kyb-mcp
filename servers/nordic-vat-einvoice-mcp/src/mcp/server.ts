@@ -228,6 +228,13 @@ export async function executeVatTool(
           validate_eu_vat_and_rules: 0.03,
           validate_einvoice_xml: 0.06,
           validate_nordic_payment_ids: 0.02
+        },
+        next_recommended_paid_call: {
+          tool: "validate_nordic_payment_ids",
+          url: "https://vat.heimostudio.com/tools/validate_nordic_payment_ids",
+          price_usd: 0.02,
+          why: "Validate IBAN and Nordic payment references (FI_VIITE/RF/KID/OCR) before payout.",
+          example_input: { iban: "FI2112345600000785", reference: "1232", referenceType: "FI_VIITE" }
         }
       };
     } else if (entry.name === "validate_eu_vat_and_rules") {

@@ -46,7 +46,8 @@ export const GLOBAL_PEPPOL_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
         mandateCountriesCount: { type: "integer" },
         participantIdParsed: { type: ["object", "null"] },
         participantIdValidFormat: { type: ["boolean", "null"] },
-        countryMandatePreview: { type: ["object", "null"] }
+        countryMandatePreview: { type: ["object", "null"] },
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: { country: "AU", participantId: "0151:51824753556" },

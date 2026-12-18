@@ -27,6 +27,8 @@ export const EXPECTED_CATALOG = Object.freeze({
     eudr_preflight_assessment: "60000"
   },
   risk: {
+    get_perp_market_pulse: "3000",
+    get_extreme_funding_alerts: "4000",
     get_funding_and_oi_snapshot: "10000",
     evaluate_position_liquidation_risk: "20000",
     portfolio_risk_shield_audit: "50000",

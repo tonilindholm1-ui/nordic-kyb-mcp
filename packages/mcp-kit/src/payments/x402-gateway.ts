@@ -98,6 +98,16 @@ const USDC_CONTRACT_BY_NETWORK = {
   "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 } as const;
 
+function detectFacilitatorLabel(config: X402Config): "payai" | "cdp" | "custom" {
+  if (config.facilitatorProvider === "payai" || config.facilitatorUrl.includes("payai.network")) {
+    return "payai";
+  }
+  if (config.facilitatorProvider === "coinbase-cdp" || config.facilitatorUrl.includes("cdp.coinbase.com")) {
+    return "cdp";
+  }
+  return "custom";
+}
+
 function jsonGatewayResponse(
   body: unknown,
   status = 200,
@@ -610,6 +620,9 @@ export async function handleX402GatewayRoute(
         const offerIdHeader = request.headers.get("x-offer-id") ?? undefined;
         const parentOrderIdHeader = request.headers.get("x-parent-order-id") ?? undefined;
 
+        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
+        const facilitatorLabel = detectFacilitatorLabel(effectiveConfig);
+
         paymentHeader = extractX402Header(request.headers);
         if (!paymentHeader) {
           opts.telemetry?.record({
@@ -627,6 +640,17 @@ export async function handleX402GatewayRoute(
             offerId: offerIdHeader,
             parentOrderId: parentOrderIdHeader
           });
+          try {
+            await opts.metricsStore?.recordFunnelEvent?.({
+              timestamp: new Date().toISOString(),
+              tool: tool.name,
+              route: "rest",
+              eventType: "challenge_402",
+              facilitator: facilitatorLabel
+            });
+          } catch {
+            // fail-open
+          }
           return create402Response(requirement, undefined, challengeOpts);
         }
 
@@ -708,12 +732,22 @@ export async function handleX402GatewayRoute(
           orderReservation = resv;
         }
 
-        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
         const verifier =
           opts.verifier ?? createFacilitatorVerifier(effectiveConfig, opts.fetchImpl);
         const verification = await verifier(paymentHeader, requirement);
         if (!verification.valid) {
           await orderReservation?.abort();
+          try {
+            await opts.metricsStore?.recordFunnelEvent?.({
+              timestamp: new Date().toISOString(),
+              tool: tool.name,
+              route: "rest",
+              eventType: "verify_failed",
+              facilitator: facilitatorLabel
+            });
+          } catch {
+            // fail-open
+          }
           opts.telemetry?.record({
             timestamp: new Date().toISOString(),
             eventType: "payment_failed",
@@ -774,6 +808,20 @@ export async function handleX402GatewayRoute(
       (typeof rawArgs.offerId === "string" ? rawArgs.offerId : undefined) ??
       (request.headers.get("x-offer-id") ?? undefined);
 
+    if (paymentChannel === "free" && result.ok) {
+      try {
+        await opts.metricsStore?.recordFunnelEvent?.({
+          timestamp: new Date().toISOString(),
+          tool: tool.name,
+          route: "rest",
+          eventType: "free_call",
+          facilitator: "free"
+        });
+      } catch {
+        // fail-open
+      }
+    }
+
     if (paymentChannel === "x402" && (!result.ok || !result.billable)) {
       await orderReservation?.abort();
     }
@@ -792,6 +840,17 @@ export async function handleX402GatewayRoute(
         }
         await orderReservation?.abort();
         await result.onSettlementFailed?.(settlement.reason);
+        try {
+          await opts.metricsStore?.recordFunnelEvent?.({
+            timestamp: new Date().toISOString(),
+            tool: tool.name,
+            route: "rest",
+            eventType: "settle_failed",
+            facilitator: detectFacilitatorLabel(effectiveConfig)
+          });
+        } catch {
+          // fail-open
+        }
         opts.telemetry?.record({
           timestamp: new Date().toISOString(),
           eventType: "payment_failed",
@@ -862,15 +921,25 @@ export async function handleX402GatewayRoute(
       });
 
       try {
+        const ts = new Date().toISOString();
+        const facilitator = detectFacilitatorLabel(effectiveConfig);
         await opts.metricsStore?.recordSettlement({
-          timestamp: new Date().toISOString(),
+          timestamp: ts,
           tool: tool.name,
           route: "rest",
           amountUsd: tool.priceUsd,
           txHash: settlement.txHash,
           orderId,
           network: toCaip2Network(opts.config.network),
-          cacheHit: Boolean(result.payload.cached)
+          cacheHit: Boolean(result.payload.cached),
+          facilitator
+        });
+        await opts.metricsStore?.recordFunnelEvent?.({
+          timestamp: ts,
+          tool: tool.name,
+          route: "rest",
+          eventType: "paid_settled",
+          facilitator
         });
       } catch {
         // Fail-open: metrics recording must never break paid tool delivery
@@ -1044,7 +1113,21 @@ export async function handleMcpJsonRpcRoute(
           description: `Execute ${toolEntry.name}`
         });
 
+        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
+        const facilitatorLabel = detectFacilitatorLabel(effectiveConfig);
+
         if (!paymentHeader) {
+          try {
+            await opts.metricsStore?.recordFunnelEvent?.({
+              timestamp: new Date().toISOString(),
+              tool: toolEntry.name,
+              route: "mcp",
+              eventType: "challenge_402",
+              facilitator: facilitatorLabel
+            });
+          } catch {
+            // fail-open
+          }
           return create402Response(requirement, undefined, challengeOpts);
         }
 
@@ -1148,12 +1231,22 @@ export async function handleMcpJsonRpcRoute(
           orderReservation = resv;
         }
 
-        const effectiveConfig = resolveRequestFacilitatorConfig(opts.config, request.headers);
         const verifier =
           opts.verifier ?? createFacilitatorVerifier(effectiveConfig, opts.fetchImpl);
         const verification = await verifier(paymentHeader, requirement);
         if (!verification.valid) {
           await orderReservation?.abort();
+          try {
+            await opts.metricsStore?.recordFunnelEvent?.({
+              timestamp: new Date().toISOString(),
+              tool: toolEntry.name,
+              route: "mcp",
+              eventType: "verify_failed",
+              facilitator: facilitatorLabel
+            });
+          } catch {
+            // fail-open
+          }
           return create402Response(requirement, verification.reason, challengeOpts);
         }
         paymentChannel = "x402";
@@ -1194,6 +1287,20 @@ export async function handleMcpJsonRpcRoute(
       requestedOrderId ??
       (typeof result.payload.order_id === "string" ? result.payload.order_id : undefined);
 
+    if (paymentChannel === "free" && result.ok) {
+      try {
+        await opts.metricsStore?.recordFunnelEvent?.({
+          timestamp: new Date().toISOString(),
+          tool: toolName,
+          route: "mcp",
+          eventType: "free_call",
+          facilitator: "free"
+        });
+      } catch {
+        // fail-open
+      }
+    }
+
     if (paymentChannel === "x402" && (!result.ok || !result.billable)) {
       await orderReservation?.abort();
     }
@@ -1215,6 +1322,17 @@ export async function handleMcpJsonRpcRoute(
         }
         await orderReservation?.abort();
         await result.onSettlementFailed?.(settlement.reason);
+        try {
+          await opts.metricsStore?.recordFunnelEvent?.({
+            timestamp: new Date().toISOString(),
+            tool: toolName,
+            route: "mcp",
+            eventType: "settle_failed",
+            facilitator: detectFacilitatorLabel(effectiveConfig)
+          });
+        } catch {
+          // fail-open
+        }
         return create402Response(
           requirement,
           settlement.reason ?? "Payment settlement failed; tool result withheld",
@@ -1255,15 +1373,25 @@ export async function handleMcpJsonRpcRoute(
       });
 
       try {
+        const ts = new Date().toISOString();
+        const facilitator = detectFacilitatorLabel(effectiveConfig);
         await opts.metricsStore?.recordSettlement({
-          timestamp: new Date().toISOString(),
+          timestamp: ts,
           tool: toolName,
           route: "mcp",
           amountUsd: toolEntry?.priceUsd ?? 0,
           txHash: settlement.txHash,
           orderId,
           network: toCaip2Network(opts.config.network),
-          cacheHit: Boolean(result.payload.cached)
+          cacheHit: Boolean(result.payload.cached),
+          facilitator
+        });
+        await opts.metricsStore?.recordFunnelEvent?.({
+          timestamp: ts,
+          tool: toolName,
+          route: "mcp",
+          eventType: "paid_settled",
+          facilitator
         });
       } catch {
         // fail-open

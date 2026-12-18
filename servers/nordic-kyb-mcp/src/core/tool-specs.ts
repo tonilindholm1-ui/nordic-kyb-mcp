@@ -69,7 +69,8 @@ export const NORDIC_KYB_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
         normalizedCompanyId: { type: ["string", "null"] },
         cpvValid: { type: ["boolean", "null"] },
         available: { type: "boolean" },
-        billing_decision: BILLING_DECISION_SCHEMA
+        billing_decision: BILLING_DECISION_SCHEMA,
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: { country: "FI", companyId: "0112038-9" },

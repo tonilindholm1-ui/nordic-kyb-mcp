@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { KvNamespaceLike } from "../src/cache.js";
 import {
+  D1SettlementMetricsStore,
+  InMemoryD1Database
+} from "../src/d1-store.js";
+import {
   KvSettlementMetricsStore,
   MemorySettlementMetricsStore,
   metricsKvKey
@@ -251,5 +255,55 @@ describe("x402-gateway metrics integration", () => {
       tool: "get_einvoice_mandate_route",
       txHash: "0xmcp_tx_1"
     });
+  });
+
+  it("tracks 402 doorbell funnel conversion across Memory, KV, and D1 stores", async () => {
+    const mem = new MemorySettlementMetricsStore("risk-mcp");
+    const kv = createMemoryKv();
+    const kvStore = new KvSettlementMetricsStore(kv, "risk-mcp");
+    const d1Db = new InMemoryD1Database();
+    const d1Store = new D1SettlementMetricsStore(d1Db, "risk-mcp");
+
+    for (const store of [mem, kvStore, d1Store]) {
+      await store.recordFunnelEvent({
+        timestamp: "2026-12-18T08:00:00.000Z",
+        tool: "check_risk_coverage",
+        route: "mcp",
+        eventType: "free_call",
+        facilitator: "free"
+      });
+      await store.recordFunnelEvent({
+        timestamp: "2026-12-18T08:00:01.000Z",
+        tool: "get_perp_market_pulse",
+        route: "rest",
+        eventType: "challenge_402",
+        facilitator: "cdp"
+      });
+      await store.recordFunnelEvent({
+        timestamp: "2026-12-18T08:00:02.000Z",
+        tool: "get_perp_market_pulse",
+        route: "rest",
+        eventType: "challenge_402",
+        facilitator: "payai"
+      });
+      await store.recordFunnelEvent({
+        timestamp: "2026-12-18T08:00:03.000Z",
+        tool: "get_perp_market_pulse",
+        route: "rest",
+        eventType: "paid_settled",
+        facilitator: "payai"
+      });
+
+      const summary = await store.getSummary();
+      expect(summary.funnel?.challenges402).toBe(2);
+      expect(summary.funnel?.freeCalls).toBe(1);
+      expect(summary.funnel?.paidByFacilitator.payai).toBe(1);
+      expect(summary.funnel?.byTool.get_perp_market_pulse).toEqual({
+        challenges402: 2,
+        freeCalls: 0,
+        paidSettled: 1,
+        conversionPct: 50
+      });
+    }
   });
 });

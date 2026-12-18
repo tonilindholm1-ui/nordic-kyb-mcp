@@ -49,6 +49,18 @@ const TEST_ENV = {
   B2B_API_KEYS: "hs_live_risk_test_key"
 };
 
+function makeMemKv() {
+  const store = new Map<string, string>();
+  return {
+    async get(key: string) {
+      return store.get(key) ?? null;
+    },
+    async put(key: string, value: string) {
+      store.set(key, value);
+    }
+  };
+}
+
 describe("crypto-risk-shield-mcp", () => {
   it("enforces exact x402 HTTP 402 prices ($0.01, $0.02, $0.05) and free coverage check", async () => {
     const freeRes = await handleWorkerRequest(
@@ -64,6 +76,8 @@ describe("crypto-risk-shield-mcp", () => {
     expect(freeJson.exchanges).toEqual(["hyperliquid", "okx", "deribit"]);
 
     const expected = [
+      ["get_perp_market_pulse", "3000"],
+      ["get_extreme_funding_alerts", "4000"],
       ["get_funding_and_oi_snapshot", "10000"],
       ["evaluate_position_liquidation_risk", "20000"],
       ["get_funding_arbitrage_scanner", "20000"],
@@ -162,7 +176,7 @@ describe("crypto-risk-shield-mcp", () => {
         },
         body: JSON.stringify({ symbol: "SOL" })
       }),
-      TEST_ENV,
+      { ...TEST_ENV, CACHE_KV: makeMemKv() },
       {
         fetchImpl: makeExchangeFetch("outage"),
         verifier: async () => ({ valid: true }),
@@ -222,18 +236,6 @@ describe("crypto-risk-shield-mcp", () => {
       return new Response("{}", { status: 404 });
     };
 
-    const makeMemKv = () => {
-      const store = new Map<string, string>();
-      return {
-        async get(key: string) {
-          return store.get(key) ?? null;
-        },
-        async put(key: string, value: string) {
-          store.set(key, value);
-        }
-      };
-    };
-
     const res = await handleWorkerRequest(
       new Request("https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner", {
         method: "POST",
@@ -279,6 +281,60 @@ describe("crypto-risk-shield-mcp", () => {
       }
     );
     expect(outageRes.status).toBe(400);
+    expect(settleCalls).toBe(0);
+  });
+
+  it("executes sub-cent get_perp_market_pulse ($0.003) and get_extreme_funding_alerts ($0.004) with $0.00 outage protection", async () => {
+    const fetchImpl = makeExchangeFetch("ok");
+    const headers = { "Content-Type": "application/json", "X-API-Key": "hs_live_risk_test_key" };
+
+    const pulseRes = await handleWorkerRequest(
+      new Request("https://risk.heimostudio.com/tools/get_perp_market_pulse", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ symbols: ["BTC", "ETH"] })
+      }),
+      TEST_ENV,
+      { fetchImpl }
+    );
+    expect(pulseRes.status).toBe(200);
+    const pulse = await pulseRes.json();
+    expect(pulse.ok).toBe(true);
+    expect(pulse.scanned_symbols_count).toBe(2);
+    expect(pulse.assets).toHaveLength(2);
+
+    const alertsRes = await handleWorkerRequest(
+      new Request("https://risk.heimostudio.com/tools/get_extreme_funding_alerts", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ symbols: ["BTC", "ETH"], minAbsFunding8hPct: 0.005 })
+      }),
+      TEST_ENV,
+      { fetchImpl }
+    );
+    expect(alertsRes.status).toBe(200);
+    const alerts = await alertsRes.json();
+    expect(alerts.ok).toBe(true);
+    expect(alerts.scanned_symbols_count).toBe(2);
+
+    let settleCalls = 0;
+    const outagePulse = await handleWorkerRequest(
+      new Request("https://risk.heimostudio.com/tools/get_perp_market_pulse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "PAYMENT-SIGNATURE": "dummy" },
+        body: JSON.stringify({ symbols: ["BTC", "ETH"] })
+      }),
+      { ...TEST_ENV, CACHE_KV: makeMemKv() },
+      {
+        fetchImpl: makeExchangeFetch("outage"),
+        verifier: async () => ({ valid: true }),
+        settler: async () => {
+          settleCalls += 1;
+          return { settled: true, txHash: "0xshould_not_happen" };
+        }
+      }
+    );
+    expect(outagePulse.status).toBe(400);
     expect(settleCalls).toBe(0);
   });
 });

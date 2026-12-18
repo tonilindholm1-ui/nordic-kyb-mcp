@@ -180,5 +180,87 @@ export const CRYPTO_RISK_TOOLS: readonly FactoryToolDefinition[] = [
       idempotentHint: true,
       openWorldHint: true
     }
+  },
+  {
+    name: "get_perp_market_pulse",
+    description:
+      "PAID ($0.003 USDC). High-frequency multi-asset perpetual market pulse across Hyperliquid, OKX, and Deribit: market bias, funding, OI, crowding & top arb pair ($0.00 on total outage).",
+    priceUsd: 0.003,
+    jsonSchema: {
+      type: "object",
+      properties: {
+        symbols: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 10,
+          default: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+          description: "1 to 10 crypto perpetual base ticker symbols."
+        }
+      }
+    },
+    exampleInput: { symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"] },
+    exampleOutput: {
+      ok: true,
+      available: true,
+      market_bias: "BALANCED",
+      scanned_symbols_count: 6
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
+  },
+  {
+    name: "get_extreme_funding_alerts",
+    description:
+      "PAID ($0.004 USDC). Detect crowded longs, short-squeeze funding regimes, and cross-exchange funding arbitrage alerts across top crypto perpetuals ($0.00 on total outage).",
+    priceUsd: 0.004,
+    jsonSchema: {
+      type: "object",
+      properties: {
+        symbols: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 10,
+          default: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+          description: "1 to 10 crypto perpetual base ticker symbols."
+        },
+        minAbsFunding8hPct: {
+          type: "number",
+          minimum: 0,
+          maximum: 10,
+          default: 0.01,
+          description: "Minimum absolute 8h funding % to trigger crowded/squeeze alert."
+        },
+        minSpreadBps: {
+          type: "number",
+          minimum: 0,
+          maximum: 10000,
+          default: 0.5,
+          description: "Minimum 8h funding spread bps to trigger arbitrage spread alert."
+        }
+      }
+    },
+    exampleInput: {
+      symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+      minAbsFunding8hPct: 0.01,
+      minSpreadBps: 0.5
+    },
+    exampleOutput: {
+      ok: true,
+      available: true,
+      alert_level: "ELEVATED",
+      alerts_count: 1
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    }
   }
 ];

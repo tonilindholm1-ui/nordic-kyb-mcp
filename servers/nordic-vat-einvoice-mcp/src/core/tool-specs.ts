@@ -66,7 +66,8 @@ export const NORDIC_VAT_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
             validate_einvoice_xml: { type: "number" },
             validate_nordic_payment_ids: { type: "number" }
           }
-        }
+        },
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: { country: "FI" },

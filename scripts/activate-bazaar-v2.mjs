@@ -10,7 +10,7 @@ const root = resolve(here, "..");
 export const EXPECTED_PAY_TO = "0xe4E0E6f6fa7a69A9aa4977E8D579f122fFe5Ba3d";
 export const EXPECTED_NETWORK = "eip155:8453";
 export const EXPECTED_ASSET = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
-export const HARD_CAP_USD = 1.85;
+export const HARD_CAP_USD = 1.90;
 export const WALLET_PATH = "C:\\Users\\tonil\\.jarvis\\wallets\\base-agent-wallet.json";
 export const VIEM_FALLBACK_URL = "file:///C:/Users/tonil/.jarvis/agent-wallet/node_modules/viem/_esm/index.js";
 export const VIEM_ACCOUNTS_FALLBACK_URL = "file:///C:/Users/tonil/.jarvis/agent-wallet/node_modules/viem/_esm/accounts/index.js";
@@ -292,11 +292,29 @@ export const ALL_21_CDP_ROUTES = [
     expectedUsd: 0.02,
     expectedAtomic: "20000",
     body: { symbols: ["BTC", "ETH", "SOL"], minSpreadBps: 0 }
+  },
+  {
+    server: "crypto-risk-shield-mcp",
+    tool: "get_perp_market_pulse",
+    url: "https://risk.heimostudio.com/tools/get_perp_market_pulse",
+    expectedUsd: 0.003,
+    expectedAtomic: "3000",
+    body: { symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"] }
+  },
+  {
+    server: "crypto-risk-shield-mcp",
+    tool: "get_extreme_funding_alerts",
+    url: "https://risk.heimostudio.com/tools/get_extreme_funding_alerts",
+    expectedUsd: 0.004,
+    expectedAtomic: "4000",
+    body: { symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"], minAbsFunding8hPct: 0.01, minSpreadBps: 0.5 }
   }
 ];
 
 const PAYAI_ROUTE_TOOLS = new Set([
-  // all 4 risk ($0.10)
+  // all 6 risk ($0.107)
+  "get_perp_market_pulse",
+  "get_extreme_funding_alerts",
   "get_funding_and_oi_snapshot",
   "evaluate_position_liquidation_risk",
   "portfolio_risk_shield_audit",
@@ -606,10 +624,10 @@ async function signAndExecutePass(auditedItems, facilitatorTarget, account, spen
     }
 
     if (txHash) {
-      spentRef.usd = Number((spentRef.usd + route.expectedUsd).toFixed(2));
+      spentRef.usd = Number((spentRef.usd + route.expectedUsd).toFixed(3));
     }
     console.log(
-      `[PAID OK] [${facilitatorTarget}] ${route.tool} ($${route.expectedUsd.toFixed(2)}, cumulative $${spentRef.usd.toFixed(2)}, tx=${txHash ?? "n/a"})`
+      `[PAID OK] [${facilitatorTarget}] ${route.tool} ($${route.expectedUsd.toFixed(3)}, cumulative $${spentRef.usd.toFixed(3)}, tx=${txHash ?? "n/a"})`
     );
   }
 
@@ -619,10 +637,10 @@ async function signAndExecutePass(auditedItems, facilitatorTarget, account, spen
 async function main() {
   const { mode, target, onlyTools } = parseCliArgs(process.argv.slice(2));
 
-  const cdpTotal = Number(ALL_21_CDP_ROUTES.reduce((s, r) => s + r.expectedUsd, 0).toFixed(2));
-  const payaiTotal = Number(PAYAI_13_ROUTES.reduce((s, r) => s + r.expectedUsd, 0).toFixed(2));
-  if (cdpTotal !== 1.38) throw new Error(`Expected ALL_21_CDP_ROUTES=$1.38, got $${cdpTotal}`);
-  if (payaiTotal !== 0.46) throw new Error(`Expected PAYAI_13_ROUTES=$0.46, got $${payaiTotal}`);
+  const cdpTotal = Number(ALL_21_CDP_ROUTES.reduce((s, r) => s + r.expectedUsd, 0).toFixed(3));
+  const payaiTotal = Number(PAYAI_13_ROUTES.reduce((s, r) => s + r.expectedUsd, 0).toFixed(3));
+  if (cdpTotal !== 1.387) throw new Error(`Expected ALL_CDP_ROUTES=$1.387, got $${cdpTotal}`);
+  if (payaiTotal !== 0.467) throw new Error(`Expected PAYAI_ROUTES=$0.467, got $${payaiTotal}`);
 
   const rawPasses = [];
   if (target === "cdp" || target === "both") rawPasses.push({ facilitator: "cdp", routes: ALL_21_CDP_ROUTES });
@@ -631,12 +649,12 @@ async function main() {
   const passes = rawPasses
     .map((p) => {
       const routes = onlyTools ? p.routes.filter((r) => onlyTools.has(r.tool)) : p.routes;
-      const totalUsd = Number(routes.reduce((s, r) => s + r.expectedUsd, 0).toFixed(2));
+      const totalUsd = Number(routes.reduce((s, r) => s + r.expectedUsd, 0).toFixed(3));
       return { facilitator: p.facilitator, routes, totalUsd };
     })
     .filter((p) => p.routes.length > 0);
 
-  const plannedTotalUsd = Number(passes.reduce((s, p) => s + p.totalUsd, 0).toFixed(2));
+  const plannedTotalUsd = Number(passes.reduce((s, p) => s + p.totalUsd, 0).toFixed(3));
   if (plannedTotalUsd > HARD_CAP_USD) {
     throw new Error(`Planned spend $${plannedTotalUsd.toFixed(2)} exceeds HARD_CAP_USD $${HARD_CAP_USD.toFixed(2)}`);
   }

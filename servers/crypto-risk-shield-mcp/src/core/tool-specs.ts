@@ -3,7 +3,7 @@ import {
   type CanonicalToolSpec
 } from "@jarvis-marketplace/mcp-kit";
 
-export const CRYPTO_RISK_SERVICE_VERSION = "0.5.0";
+export const CRYPTO_RISK_SERVICE_VERSION = "0.5.1";
 export const CRYPTO_RISK_PRICE_VERSION = "2026-12-17";
 
 export const CRYPTO_RISK_SERVICE_META: CanonicalServiceMeta = {
@@ -60,12 +60,15 @@ export const CRYPTO_RISK_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
           type: "object",
           properties: {
             check_risk_coverage: { type: "number" },
+            get_perp_market_pulse: { type: "number" },
+            get_extreme_funding_alerts: { type: "number" },
             get_funding_and_oi_snapshot: { type: "number" },
             evaluate_position_liquidation_risk: { type: "number" },
             portfolio_risk_shield_audit: { type: "number" },
             get_funding_arbitrage_scanner: { type: "number" }
           }
-        }
+        },
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: { symbol: "BTC" },
@@ -615,6 +618,204 @@ export const CRYPTO_RISK_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
         code: "UPSTREAM_UNAVAILABLE",
         message: "No scanned symbols had >= 2 live exchange feeds available for funding arbitrage.",
         recoveryHint: "Retry shortly when at least two exchanges (Hyperliquid, OKX, Deribit) are reachable.",
+        retryable: true
+      }
+    }
+  },
+  {
+    name: "get_perp_market_pulse",
+    description:
+      "PAID ($0.003 USDC). High-frequency multi-asset perpetual market pulse across Hyperliquid, OKX, and Deribit: market bias, funding, OI, crowding & top arb pair ($0.00 on total outage).",
+    priceUsd: 0.003,
+    priceVersion: CRYPTO_RISK_PRICE_VERSION,
+    tags: ["crypto", "pulse", "funding", "open-interest", "sub-cent"],
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    serviceMeta: CRYPTO_RISK_SERVICE_META,
+    jsonSchema: {
+      type: "object",
+      properties: {
+        symbols: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 10,
+          default: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+          description: "1 to 10 crypto perpetual base ticker symbols."
+        }
+      }
+    },
+    outputSchema: {
+      type: "object",
+      required: [
+        "ok",
+        "available",
+        "market_bias",
+        "avg_funding_8h_pct",
+        "total_observed_oi_usd",
+        "top_crowded_symbol",
+        "top_arb_pair",
+        "assets",
+        "scanned_symbols_count",
+        "served_at",
+        "data_quality_notes"
+      ],
+      properties: {
+        ok: { type: "boolean" },
+        available: { type: "boolean" },
+        market_bias: { type: "string", enum: ["LONG_CROWDED", "SHORT_CROWDED", "BALANCED"] },
+        avg_funding_8h_pct: { type: "number" },
+        total_observed_oi_usd: { type: "number" },
+        top_crowded_symbol: { type: ["string", "null"] },
+        top_arb_pair: { type: ["object", "null"] },
+        assets: { type: "array", items: { type: "object" } },
+        scanned_symbols_count: { type: "integer" },
+        served_at: { type: "string" },
+        data_quality_notes: { type: "array", items: { type: "string" } }
+      }
+    },
+    exampleInput: { symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"] },
+    exampleOutput: {
+      ok: true,
+      available: true,
+      market_bias: "BALANCED",
+      avg_funding_8h_pct: 0.01,
+      total_observed_oi_usd: 1850000000,
+      top_crowded_symbol: "SOL",
+      top_arb_pair: null,
+      assets: [
+        {
+          symbol: "BTC",
+          median_mark_price_usd: 90000,
+          avg_funding_8h_pct: 0.01,
+          annualized_funding_pct: 10.95,
+          funding_spread_bps: 0.5,
+          total_observed_oi_usd: 1200000000,
+          crowding_regime: "NEUTRAL",
+          sources_count: 3
+        }
+      ],
+      scanned_symbols_count: 1,
+      served_at: "2026-12-18T08:00:00.000Z",
+      data_quality_notes: []
+    },
+    negativeExampleOutput: {
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        message: "Invalid parameters: symbols: Array must contain at least 1 element(s)",
+        recoveryHint: "Provide 1..10 valid ticker symbols (e.g. ['BTC','ETH','SOL']).",
+        retryable: false
+      }
+    },
+    errorExampleOutput: {
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "All upstream exchange feeds failed for requested market pulse symbols.",
+        recoveryHint: "Retry shortly; $0.00 charged on total exchange outage.",
+        retryable: true
+      }
+    }
+  },
+  {
+    name: "get_extreme_funding_alerts",
+    description:
+      "PAID ($0.004 USDC). Detect crowded longs, short-squeeze funding regimes, and cross-exchange funding arbitrage alerts across top crypto perpetuals ($0.00 on total outage).",
+    priceUsd: 0.004,
+    priceVersion: CRYPTO_RISK_PRICE_VERSION,
+    tags: ["crypto", "alerts", "funding", "short-squeeze", "sub-cent"],
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    serviceMeta: CRYPTO_RISK_SERVICE_META,
+    jsonSchema: {
+      type: "object",
+      properties: {
+        symbols: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 10,
+          default: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+          description: "1 to 10 crypto perpetual base ticker symbols."
+        },
+        minAbsFunding8hPct: {
+          type: "number",
+          minimum: 0,
+          maximum: 10,
+          default: 0.01,
+          description: "Minimum absolute 8h funding % to trigger crowded/squeeze alert."
+        },
+        minSpreadBps: {
+          type: "number",
+          minimum: 0,
+          maximum: 10000,
+          default: 0.5,
+          description: "Minimum 8h funding spread bps to trigger arbitrage spread alert."
+        }
+      }
+    },
+    outputSchema: {
+      type: "object",
+      required: [
+        "ok",
+        "available",
+        "alert_level",
+        "alerts",
+        "scanned_symbols_count",
+        "alerts_count",
+        "served_at",
+        "data_quality_notes"
+      ],
+      properties: {
+        ok: { type: "boolean" },
+        available: { type: "boolean" },
+        alert_level: { type: "string", enum: ["CALM", "ELEVATED", "EXTREME"] },
+        alerts: { type: "array", items: { type: "object" } },
+        scanned_symbols_count: { type: "integer" },
+        alerts_count: { type: "integer" },
+        served_at: { type: "string" },
+        data_quality_notes: { type: "array", items: { type: "string" } }
+      }
+    },
+    exampleInput: {
+      symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"],
+      minAbsFunding8hPct: 0.01,
+      minSpreadBps: 0.5
+    },
+    exampleOutput: {
+      ok: true,
+      available: true,
+      alert_level: "ELEVATED",
+      alerts: [
+        {
+          symbol: "SOL",
+          signal: "CROWDED_LONG_FADE",
+          avg_funding_8h_pct: 0.025,
+          annualized_funding_pct: 27.38,
+          spread_8h_bps: 1.5,
+          suggested_action: "Avoid chasing SOL longs; evaluate short carry or tighter stop-loss."
+        }
+      ],
+      scanned_symbols_count: 6,
+      alerts_count: 1,
+      served_at: "2026-12-18T08:00:00.000Z",
+      data_quality_notes: []
+    },
+    negativeExampleOutput: {
+      ok: true,
+      available: true,
+      alert_level: "CALM",
+      alerts: [],
+      scanned_symbols_count: 6,
+      alerts_count: 0,
+      served_at: "2026-12-18T08:00:00.000Z",
+      data_quality_notes: []
+    },
+    errorExampleOutput: {
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "All upstream exchange feeds failed for extreme funding alert scan.",
+        recoveryHint: "Retry shortly; $0.00 charged on total exchange outage.",
         retryable: true
       }
     }

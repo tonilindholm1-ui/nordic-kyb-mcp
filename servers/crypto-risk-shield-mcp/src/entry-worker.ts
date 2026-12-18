@@ -7,11 +7,15 @@ import {
 } from "@jarvis-marketplace/mcp-kit";
 import {
   auditPortfolioRiskShield,
+  computeExtremeFundingAlerts,
   computeFundingAndOiSnapshot,
   computeFundingArbitrageScanner,
+  computePerpMarketPulse,
   evaluatePositionLiquidationRisk,
+  ExtremeFundingAlertsInputSchema,
   FundingArbScannerInputSchema,
   FundingSnapshotInputSchema,
+  PerpMarketPulseInputSchema,
   PortfolioAuditInputSchema,
   PositionRiskInputSchema
 } from "./core/risk-shield.js";
@@ -56,6 +60,8 @@ const LANDING_HTML = `<!doctype html>
     <span class="badge">Heimo Studio &bull; risk.heimostudio.com &bull; x402 Base USDC &amp; MCP</span>
     <h1>Crypto Risk, Funding &amp; Liquidation Shield API</h1>
     <p>Deterministic multi-exchange perpetual funding, open interest, liquidation distance, and -3.0% daily drawdown shield for AI trading agents. Backed by live Hyperliquid, OKX, and Deribit feeds ($0.00 on total exchange outage).</p>
+    <div class="card"><code>POST https://risk.heimostudio.com/tools/get_perp_market_pulse</code> &mdash; <strong>$0.003 USDC</strong></div>
+    <div class="card"><code>POST https://risk.heimostudio.com/tools/get_extreme_funding_alerts</code> &mdash; <strong>$0.004 USDC</strong></div>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/get_funding_and_oi_snapshot</code> &mdash; <strong>$0.01 USDC</strong></div>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/get_funding_arbitrage_scanner</code> &mdash; <strong>$0.02 USDC</strong></div>
     <div class="card"><code>POST https://risk.heimostudio.com/tools/evaluate_position_liquidation_risk</code> &mdash; <strong>$0.02 USDC</strong></div>
@@ -89,10 +95,19 @@ export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEn
             buildSha: env?.BUILD_SHA || null,
             pricingUsd: {
               check_risk_coverage: 0,
+              get_perp_market_pulse: 0.003,
+              get_extreme_funding_alerts: 0.004,
               get_funding_and_oi_snapshot: 0.01,
               evaluate_position_liquidation_risk: 0.02,
               portfolio_risk_shield_audit: 0.05,
               get_funding_arbitrage_scanner: 0.02
+            },
+            next_recommended_paid_call: {
+              tool: "get_perp_market_pulse",
+              url: "https://risk.heimostudio.com/tools/get_perp_market_pulse",
+              price_usd: 0.003,
+              why: "Sub-cent multi-asset funding, OI, crowding bias, and top arbitrage pair in one lightweight call.",
+              example_input: { symbols: ["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"] }
             }
           }
         };
@@ -184,6 +199,73 @@ export const handleWorkerRequest = createMcpX402WorkerHandler<CryptoRiskWorkerEn
           });
         }
         const payload = computeFundingArbitrageScanner(entries, parsed.data.minSpreadBps);
+        return { ok: true, billable: true, payload };
+      }
+
+      if (toolName === "get_perp_market_pulse") {
+        const parsed = PerpMarketPulseInputSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: `Invalid parameters: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+            recoveryHint: "Provide 1..10 valid ticker symbols (e.g. ['BTC','ETH','SOL'])."
+          });
+        }
+        const uniqueSymbols = [...new Set(parsed.data.symbols.map((s) => normalizeSymbol(s)))];
+        const settled = await Promise.all(
+          uniqueSymbols.map(async (sym) => {
+            try {
+              return await fetchMultiExchangePerpFeeds(sym, { cache, fetchImpl });
+            } catch {
+              return null;
+            }
+          })
+        );
+        const entries = settled.filter((e): e is NonNullable<typeof e> => e !== null && e.feeds.length > 0);
+        if (entries.length === 0) {
+          throw new ToolError({
+            code: "UPSTREAM_UNAVAILABLE",
+            message: "All upstream exchange feeds failed for requested market pulse symbols.",
+            recoveryHint: "Retry shortly; $0.00 charged on total exchange outage.",
+            retryable: true
+          });
+        }
+        const payload = computePerpMarketPulse(entries);
+        return { ok: true, billable: true, payload };
+      }
+
+      if (toolName === "get_extreme_funding_alerts") {
+        const parsed = ExtremeFundingAlertsInputSchema.safeParse(args ?? {});
+        if (!parsed.success) {
+          throw new ToolError({
+            code: "INVALID_INPUT",
+            message: `Invalid parameters: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+            recoveryHint: "Provide 1..10 valid ticker symbols and optional minAbsFunding8hPct / minSpreadBps."
+          });
+        }
+        const uniqueSymbols = [...new Set(parsed.data.symbols.map((s) => normalizeSymbol(s)))];
+        const settled = await Promise.all(
+          uniqueSymbols.map(async (sym) => {
+            try {
+              return await fetchMultiExchangePerpFeeds(sym, { cache, fetchImpl });
+            } catch {
+              return null;
+            }
+          })
+        );
+        const entries = settled.filter((e): e is NonNullable<typeof e> => e !== null && e.feeds.length > 0);
+        if (entries.length === 0) {
+          throw new ToolError({
+            code: "UPSTREAM_UNAVAILABLE",
+            message: "All upstream exchange feeds failed for extreme funding alert scan.",
+            recoveryHint: "Retry shortly; $0.00 charged on total exchange outage.",
+            retryable: true
+          });
+        }
+        const payload = computeExtremeFundingAlerts(entries, {
+          minAbsFunding8hPct: parsed.data.minAbsFunding8hPct,
+          minSpreadBps: parsed.data.minSpreadBps
+        });
         return { ok: true, billable: true, payload };
       }
 

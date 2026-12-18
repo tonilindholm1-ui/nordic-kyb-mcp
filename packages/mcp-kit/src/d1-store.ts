@@ -1,10 +1,17 @@
 import type {
+  FunnelEventRecord,
+  FunnelEventType,
   SettlementMetricRecord,
   SettlementMetricsStore,
   SettlementRoute,
   ServiceMetricsSummary
 } from "./metrics-store.js";
-import { createEmptyMetricsSummary, METRICS_RECENT_LIMIT } from "./metrics-store.js";
+import {
+  computeConversionPct,
+  createEmptyFunnelSummary,
+  createEmptyMetricsSummary,
+  METRICS_RECENT_LIMIT
+} from "./metrics-store.js";
 import type {
   ReliabilityBucket,
   ReliabilityDimensionInput,
@@ -114,6 +121,17 @@ CREATE TABLE IF NOT EXISTS fi_batch_quotes (
   created_at TEXT NOT NULL,
   expires_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS funnel_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  service_id TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  route TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  facilitator TEXT,
+  timestamp TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_funnel_events_service ON funnel_events(service_id, timestamp DESC);
 `;
 
 interface OrderRow {
@@ -158,6 +176,16 @@ interface ReliabilityEventRow {
   timestamp: string;
 }
 
+interface FunnelEventRow {
+  id: number;
+  service_id: string;
+  tool: string;
+  route: string;
+  event_type: string;
+  facilitator: string | null;
+  timestamp: string;
+}
+
 interface B2BUsageRow {
   key_id: string;
   month: string;
@@ -173,11 +201,13 @@ export class InMemoryD1Database implements D1DatabaseLike {
   private readonly orders = new Map<string, OrderRow>();
   private readonly settlementEvents: SettlementEventRow[] = [];
   private readonly reliabilityEvents: ReliabilityEventRow[] = [];
+  private readonly funnelEvents: FunnelEventRow[] = [];
   private readonly b2bUsage = new Map<string, B2BUsageRow>();
   private readonly demandRequests = new Map<string, Record<string, unknown>>();
   private readonly fiBatchQuotes = new Map<string, Record<string, unknown>>();
   private nextSettlementId = 1;
   private nextReliabilityId = 1;
+  private nextFunnelId = 1;
 
   async exec(_query: string): Promise<unknown> {
     return { count: 0, duration: 0 };
@@ -382,6 +412,32 @@ export class InMemoryD1Database implements D1DatabaseLike {
     if (/^INSERT OR REPLACE INTO fi_batch_quotes\b/i.test(sql)) {
       this.fiBatchQuotes.set(String(params[0]), { quote_id: String(params[0]), payload_json: String(params[1]) });
       return { results: [], changes: 1 };
+    }
+
+    // --- FUNNEL_EVENTS ---
+    if (/^CREATE TABLE IF NOT EXISTS funnel_events\b/i.test(sql) || /^CREATE INDEX IF NOT EXISTS idx_funnel_events_service\b/i.test(sql)) {
+      return { results: [], changes: 0 };
+    }
+
+    if (/^INSERT INTO funnel_events\b/i.test(sql)) {
+      this.funnelEvents.push({
+        id: this.nextFunnelId++,
+        service_id: String(params[0]),
+        tool: String(params[1]),
+        route: String(params[2]),
+        event_type: String(params[3]),
+        facilitator: params[4] != null ? String(params[4]) : null,
+        timestamp: String(params[5])
+      });
+      return { results: [], changes: 1 };
+    }
+
+    if (/^SELECT .* FROM funnel_events WHERE service_id = \?/i.test(sql)) {
+      const serviceId = String(params[0]);
+      const rows = this.funnelEvents
+        .filter((r) => r.service_id === serviceId)
+        .sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : b.id - a.id));
+      return { results: rows.map((r) => ({ ...r })), changes: 0 };
     }
 
     throw new Error(`InMemoryD1Database: unsupported SQL statement: ${sql}`);
@@ -852,6 +908,7 @@ export class D1SettlementMetricsStore implements SettlementMetricsStore {
   private readonly db: D1DatabaseLike;
   private readonly serviceId: string;
   private readonly maxRecent: number;
+  private funnelTableReady = false;
 
   constructor(
     db: D1DatabaseLike,
@@ -861,6 +918,29 @@ export class D1SettlementMetricsStore implements SettlementMetricsStore {
     this.db = db;
     this.serviceId = serviceId;
     this.maxRecent = options.maxRecent ?? METRICS_RECENT_LIMIT;
+  }
+
+  private async ensureFunnelTable(): Promise<void> {
+    if (this.funnelTableReady) return;
+    await this.db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS funnel_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          service_id TEXT NOT NULL,
+          tool TEXT NOT NULL,
+          route TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          facilitator TEXT,
+          timestamp TEXT NOT NULL
+        )`
+      )
+      .run();
+    await this.db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS idx_funnel_events_service ON funnel_events(service_id, timestamp DESC)"
+      )
+      .run();
+    this.funnelTableReady = true;
   }
 
   async recordSettlement(record: SettlementMetricRecord): Promise<void> {
@@ -888,6 +968,72 @@ export class D1SettlementMetricsStore implements SettlementMetricsStore {
     }
   }
 
+  async recordFunnelEvent(record: FunnelEventRecord): Promise<void> {
+    try {
+      await this.ensureFunnelTable();
+      await this.db
+        .prepare(
+          `INSERT INTO funnel_events (
+            service_id, tool, route, event_type, facilitator, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          this.serviceId,
+          record.tool,
+          record.route,
+          record.eventType,
+          record.facilitator ?? null,
+          record.timestamp
+        )
+        .run();
+    } catch {
+      // Fail-open: funnel recording must never break request handling
+    }
+  }
+
+  private async getFunnelSummary(): Promise<ReturnType<typeof createEmptyFunnelSummary>> {
+    const funnel = createEmptyFunnelSummary();
+    try {
+      await this.ensureFunnelTable();
+      const res = await this.db
+        .prepare(
+          "SELECT id, service_id, tool, route, event_type, facilitator, timestamp FROM funnel_events WHERE service_id = ? ORDER BY timestamp DESC"
+        )
+        .bind(this.serviceId)
+        .all<FunnelEventRow>();
+
+      for (const row of res.results ?? []) {
+        const eventType = row.event_type as FunnelEventType;
+        const toolStats = funnel.byTool[row.tool] ?? {
+          challenges402: 0,
+          freeCalls: 0,
+          paidSettled: 0,
+          conversionPct: null
+        };
+        if (eventType === "challenge_402") {
+          funnel.challenges402 += 1;
+          toolStats.challenges402 += 1;
+        } else if (eventType === "free_call") {
+          funnel.freeCalls += 1;
+          toolStats.freeCalls += 1;
+        } else if (eventType === "verify_failed") {
+          funnel.verifyFailed += 1;
+        } else if (eventType === "settle_failed") {
+          funnel.settleFailed += 1;
+        } else if (eventType === "paid_settled") {
+          toolStats.paidSettled += 1;
+          const fac = row.facilitator ?? "cdp";
+          funnel.paidByFacilitator[fac] = (funnel.paidByFacilitator[fac] ?? 0) + 1;
+        }
+        toolStats.conversionPct = computeConversionPct(toolStats.challenges402, toolStats.paidSettled);
+        funnel.byTool[row.tool] = toolStats;
+      }
+      return funnel;
+    } catch {
+      return funnel;
+    }
+  }
+
   async getSummary(): Promise<ServiceMetricsSummary> {
     try {
       const res = await this.db
@@ -899,6 +1045,8 @@ export class D1SettlementMetricsStore implements SettlementMetricsStore {
 
       const summary = createEmptyMetricsSummary(this.serviceId);
       const rows = res.results ?? [];
+      const funnel = await this.getFunnelSummary();
+      summary.funnel = funnel;
       if (rows.length === 0) return summary;
 
       summary.updatedAt = rows[0]!.timestamp;

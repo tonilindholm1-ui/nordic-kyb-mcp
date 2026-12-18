@@ -2,6 +2,37 @@ import type { KvNamespaceLike } from "./cache.js";
 
 export type SettlementRoute = "rest" | "mcp";
 
+export type FunnelEventType =
+  | "challenge_402"
+  | "free_call"
+  | "verify_failed"
+  | "settle_failed"
+  | "paid_settled";
+
+export interface FunnelEventRecord {
+  timestamp: string;
+  tool: string;
+  route: SettlementRoute;
+  eventType: FunnelEventType;
+  facilitator?: string;
+}
+
+export interface ToolFunnelStats {
+  challenges402: number;
+  freeCalls: number;
+  paidSettled: number;
+  conversionPct: number | null;
+}
+
+export interface ServiceFunnelSummary {
+  challenges402: number;
+  freeCalls: number;
+  verifyFailed: number;
+  settleFailed: number;
+  paidByFacilitator: Record<string, number>;
+  byTool: Record<string, ToolFunnelStats>;
+}
+
 export interface SettlementMetricRecord {
   timestamp: string;
   tool: string;
@@ -11,6 +42,7 @@ export interface SettlementMetricRecord {
   orderId?: string;
   network: string;
   cacheHit?: boolean;
+  facilitator?: string;
 }
 
 export interface ToolSettlementStats {
@@ -28,10 +60,12 @@ export interface ServiceMetricsSummary {
   byTool: Record<string, ToolSettlementStats>;
   byRoute: Record<SettlementRoute, { settledCount: number; settledUsd: number }>;
   recent: SettlementMetricRecord[];
+  funnel?: ServiceFunnelSummary;
 }
 
 export interface SettlementMetricsStore {
   recordSettlement(record: SettlementMetricRecord): Promise<void>;
+  recordFunnelEvent?(record: FunnelEventRecord): Promise<void>;
   getSummary(): Promise<ServiceMetricsSummary>;
 }
 
@@ -67,6 +101,34 @@ export function metricsKvKey(serviceId: string): string {
   return `metrics:v1:${serviceId}:summary`;
 }
 
+export function createEmptyFunnelSummary(): ServiceFunnelSummary {
+  return {
+    challenges402: 0,
+    freeCalls: 0,
+    verifyFailed: 0,
+    settleFailed: 0,
+    paidByFacilitator: {},
+    byTool: {}
+  };
+}
+
+function normalizeFunnelSummary(raw: unknown): ServiceFunnelSummary {
+  const empty = createEmptyFunnelSummary();
+  if (!raw || typeof raw !== "object") return empty;
+  const obj = raw as Partial<ServiceFunnelSummary>;
+  return {
+    challenges402: typeof obj.challenges402 === "number" ? obj.challenges402 : 0,
+    freeCalls: typeof obj.freeCalls === "number" ? obj.freeCalls : 0,
+    verifyFailed: typeof obj.verifyFailed === "number" ? obj.verifyFailed : 0,
+    settleFailed: typeof obj.settleFailed === "number" ? obj.settleFailed : 0,
+    paidByFacilitator:
+      obj.paidByFacilitator && typeof obj.paidByFacilitator === "object"
+        ? { ...obj.paidByFacilitator }
+        : {},
+    byTool: obj.byTool && typeof obj.byTool === "object" ? { ...obj.byTool } : {}
+  };
+}
+
 export function createEmptyMetricsSummary(serviceId: string): ServiceMetricsSummary {
   return {
     serviceId,
@@ -79,7 +141,8 @@ export function createEmptyMetricsSummary(serviceId: string): ServiceMetricsSumm
       rest: { settledCount: 0, settledUsd: 0 },
       mcp: { settledCount: 0, settledUsd: 0 }
     },
-    recent: []
+    recent: [],
+    funnel: createEmptyFunnelSummary()
   };
 }
 
@@ -109,7 +172,72 @@ function normalizeSummary(
         ? { ...obj.byRoute.mcp }
         : { settledCount: 0, settledUsd: 0 }
     },
-    recent: Array.isArray(obj.recent) ? [...obj.recent] : []
+    recent: Array.isArray(obj.recent) ? [...obj.recent] : [],
+    funnel: normalizeFunnelSummary(obj.funnel)
+  };
+}
+
+export function computeConversionPct(challenges402: number, paidSettled: number): number | null {
+  return challenges402 > 0 ? Math.round((paidSettled / challenges402) * 1000) / 10 : null;
+}
+
+export function applyFunnelEvent(
+  summary: ServiceMetricsSummary,
+  record: FunnelEventRecord
+): ServiceMetricsSummary {
+  const prevFunnel = normalizeFunnelSummary(summary.funnel);
+  const prevTool: ToolFunnelStats = prevFunnel.byTool[record.tool] ?? {
+    challenges402: 0,
+    freeCalls: 0,
+    paidSettled: 0,
+    conversionPct: null
+  };
+
+  let challenges402 = prevFunnel.challenges402;
+  let freeCalls = prevFunnel.freeCalls;
+  let verifyFailed = prevFunnel.verifyFailed;
+  let settleFailed = prevFunnel.settleFailed;
+  const paidByFacilitator = { ...prevFunnel.paidByFacilitator };
+
+  let toolChallenges = prevTool.challenges402;
+  let toolFree = prevTool.freeCalls;
+  let toolPaid = prevTool.paidSettled;
+
+  if (record.eventType === "challenge_402") {
+    challenges402 += 1;
+    toolChallenges += 1;
+  } else if (record.eventType === "free_call") {
+    freeCalls += 1;
+    toolFree += 1;
+  } else if (record.eventType === "verify_failed") {
+    verifyFailed += 1;
+  } else if (record.eventType === "settle_failed") {
+    settleFailed += 1;
+  } else if (record.eventType === "paid_settled") {
+    toolPaid += 1;
+    const fac = record.facilitator ?? "cdp";
+    paidByFacilitator[fac] = (paidByFacilitator[fac] ?? 0) + 1;
+  }
+
+  return {
+    ...summary,
+    updatedAt: record.timestamp,
+    funnel: {
+      challenges402,
+      freeCalls,
+      verifyFailed,
+      settleFailed,
+      paidByFacilitator,
+      byTool: {
+        ...prevFunnel.byTool,
+        [record.tool]: {
+          challenges402: toolChallenges,
+          freeCalls: toolFree,
+          paidSettled: toolPaid,
+          conversionPct: computeConversionPct(toolChallenges, toolPaid)
+        }
+      }
+    }
   };
 }
 
@@ -165,7 +293,12 @@ export class MemorySettlementMetricsStore implements SettlementMetricsStore {
     this.summary = applySettlementRecord(this.summary, record, this.maxRecent);
   }
 
+  async recordFunnelEvent(record: FunnelEventRecord): Promise<void> {
+    this.summary = applyFunnelEvent(this.summary, record);
+  }
+
   async getSummary(): Promise<ServiceMetricsSummary> {
+    const funnel = normalizeFunnelSummary(this.summary.funnel);
     return {
       ...this.summary,
       byTool: { ...this.summary.byTool },
@@ -173,7 +306,8 @@ export class MemorySettlementMetricsStore implements SettlementMetricsStore {
         rest: { ...this.summary.byRoute.rest },
         mcp: { ...this.summary.byRoute.mcp }
       },
-      recent: [...this.summary.recent]
+      recent: [...this.summary.recent],
+      funnel
     };
   }
 }
@@ -228,6 +362,18 @@ export class KvSettlementMetricsStore implements SettlementMetricsStore {
       } catch (err) {
         // Fail-open: never overwrite existing KV history if kv.get/put fails
         console.warn(`[metrics-store] failed to record settlement for ${this.serviceId}:`, err);
+      }
+    });
+  }
+
+  async recordFunnelEvent(record: FunnelEventRecord): Promise<void> {
+    await serializeKvWrite(this.kv as unknown as object, async () => {
+      try {
+        const current = await this.readSummaryWithRetry();
+        const next = applyFunnelEvent(current, record);
+        await this.kv.put(this.key, JSON.stringify(next));
+      } catch (err) {
+        console.warn(`[metrics-store] failed to record funnel event for ${this.serviceId}:`, err);
       }
     });
   }

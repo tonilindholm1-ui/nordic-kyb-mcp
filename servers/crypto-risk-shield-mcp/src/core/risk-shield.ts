@@ -16,6 +16,26 @@ export const FundingArbScannerInputSchema = z.object({
   minSpreadBps: z.number().min(0).max(10000).optional().default(0)
 });
 
+export const PerpMarketPulseInputSchema = z.object({
+  symbols: z
+    .array(z.string().min(2).max(20))
+    .min(1)
+    .max(10)
+    .optional()
+    .default(["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"])
+});
+
+export const ExtremeFundingAlertsInputSchema = z.object({
+  symbols: z
+    .array(z.string().min(2).max(20))
+    .min(1)
+    .max(10)
+    .optional()
+    .default(["BTC", "ETH", "SOL", "ARB", "SUI", "HYPE"]),
+  minAbsFunding8hPct: z.number().min(0).max(10).optional().default(0.01),
+  minSpreadBps: z.number().min(0).max(10000).optional().default(0.5)
+});
+
 export const PositionRiskInputSchema = z.object({
   symbol: z.string().min(2).max(20).describe("Crypto perpetual symbol (e.g. BTC, ETH, SOL)."),
   side: z.enum(["LONG", "SHORT"]).describe("Position direction: LONG or SHORT."),
@@ -418,6 +438,152 @@ export function computeFundingArbitrageScanner(
     scanned_symbols_count: entries.length,
     opportunities_count: opportunities.length,
     top_opportunity: opportunities[0] ?? null,
+    served_at: servedAt,
+    data_quality_notes
+  };
+}
+
+export function computePerpMarketPulse(
+  entries: Array<{ symbol: string; feeds: ExchangePerpFeed[]; cached: boolean; observedAt?: string }>
+) {
+  const servedAt = new Date().toISOString();
+  const assets = entries
+    .filter((e) => e.feeds.length > 0)
+    .map((entry) => {
+      const markPrices = entry.feeds.map((f) => f.markPriceUsd);
+      const fundings = entry.feeds.map((f) => f.fundingRate8hPct);
+      const avgFunding = fundings.reduce((s, v) => s + v, 0) / fundings.length;
+      const spreadBps = (Math.max(...fundings) - Math.min(...fundings)) * 100;
+      const totalOi = entry.feeds.reduce((s, f) => s + (f.openInterestUsd ?? 0), 0);
+
+      return {
+        symbol: entry.symbol,
+        median_mark_price_usd: Math.round(median(markPrices) * 10000) / 10000,
+        avg_funding_8h_pct: Math.round(avgFunding * 100000) / 100000,
+        annualized_funding_pct: Math.round(avgFunding * 3 * 365 * 100) / 100,
+        funding_spread_bps: Math.round(spreadBps * 100) / 100,
+        total_observed_oi_usd: Math.round(totalOi * 100) / 100,
+        crowding_regime: classifyCrowdingRegime(avgFunding),
+        sources_count: entry.feeds.length
+      };
+    });
+
+  const avgFundingAll =
+    assets.length > 0
+      ? Math.round((assets.reduce((s, a) => s + a.avg_funding_8h_pct, 0) / assets.length) * 100000) / 100000
+      : 0;
+  const totalOiAll = Math.round(assets.reduce((s, a) => s + a.total_observed_oi_usd, 0) * 100) / 100;
+
+  const market_bias: "LONG_CROWDED" | "SHORT_CROWDED" | "BALANCED" =
+    avgFundingAll >= 0.015 ? "LONG_CROWDED" : avgFundingAll <= -0.015 ? "SHORT_CROWDED" : "BALANCED";
+
+  const topCrowded =
+    [...assets].sort((a, b) => Math.abs(b.avg_funding_8h_pct) - Math.abs(a.avg_funding_8h_pct))[0] ?? null;
+
+  const arbSummary = computeFundingArbitrageScanner(entries, 0);
+  const data_quality_notes: string[] = [];
+  if (entries.some((e) => e.feeds.some((f) => f.exchange === "deribit"))) {
+    data_quality_notes.push(
+      "Deribit get_book_summary_by_instrument open_interest reflects an official 8-hour lag."
+    );
+  }
+
+  return {
+    ok: true as const,
+    available: true as const,
+    market_bias,
+    avg_funding_8h_pct: avgFundingAll,
+    total_observed_oi_usd: totalOiAll,
+    top_crowded_symbol: topCrowded?.symbol ?? null,
+    top_arb_pair: arbSummary.top_opportunity,
+    assets,
+    scanned_symbols_count: assets.length,
+    served_at: servedAt,
+    data_quality_notes
+  };
+}
+
+export function computeExtremeFundingAlerts(
+  entries: Array<{ symbol: string; feeds: ExchangePerpFeed[]; cached: boolean; observedAt?: string }>,
+  opts: { minAbsFunding8hPct?: number; minSpreadBps?: number } = {}
+) {
+  const servedAt = new Date().toISOString();
+  const minAbs = opts.minAbsFunding8hPct ?? 0.01;
+  const minSpread = opts.minSpreadBps ?? 0.5;
+
+  const alerts: Array<{
+    symbol: string;
+    signal: "CROWDED_LONG_FADE" | "SHORT_SQUEEZE_RISK" | "FUNDING_ARB_SPREAD";
+    avg_funding_8h_pct: number;
+    annualized_funding_pct: number;
+    spread_8h_bps: number;
+    suggested_action: string;
+  }> = [];
+
+  for (const entry of entries) {
+    if (entry.feeds.length === 0) continue;
+    const fundings = entry.feeds.map((f) => f.fundingRate8hPct);
+    const avgFunding = Math.round((fundings.reduce((s, v) => s + v, 0) / fundings.length) * 100000) / 100000;
+    const annualized = Math.round(avgFunding * 3 * 365 * 100) / 100;
+    const spreadBps = Math.round((Math.max(...fundings) - Math.min(...fundings)) * 100 * 100) / 100;
+
+    if (avgFunding >= minAbs) {
+      alerts.push({
+        symbol: entry.symbol,
+        signal: "CROWDED_LONG_FADE",
+        avg_funding_8h_pct: avgFunding,
+        annualized_funding_pct: annualized,
+        spread_8h_bps: spreadBps,
+        suggested_action: `Avoid chasing ${entry.symbol} longs; evaluate short carry or tighter stop-loss.`
+      });
+    } else if (avgFunding <= -minAbs) {
+      alerts.push({
+        symbol: entry.symbol,
+        signal: "SHORT_SQUEEZE_RISK",
+        avg_funding_8h_pct: avgFunding,
+        annualized_funding_pct: annualized,
+        spread_8h_bps: spreadBps,
+        suggested_action: `Elevated negative funding on ${entry.symbol}; monitor for short squeeze.`
+      });
+    } else if (entry.feeds.length >= 2 && spreadBps >= minSpread) {
+      alerts.push({
+        symbol: entry.symbol,
+        signal: "FUNDING_ARB_SPREAD",
+        avg_funding_8h_pct: avgFunding,
+        annualized_funding_pct: annualized,
+        spread_8h_bps: spreadBps,
+        suggested_action: `Run get_funding_arbitrage_scanner on ${entry.symbol} for delta-neutral leg pair.`
+      });
+    }
+  }
+
+  alerts.sort(
+    (a, b) =>
+      Math.max(Math.abs(b.avg_funding_8h_pct) * 100, b.spread_8h_bps) -
+      Math.max(Math.abs(a.avg_funding_8h_pct) * 100, a.spread_8h_bps)
+  );
+
+  const alert_level: "CALM" | "ELEVATED" | "EXTREME" =
+    alerts.some((a) => Math.abs(a.avg_funding_8h_pct) >= 0.05)
+      ? "EXTREME"
+      : alerts.length > 0
+        ? "ELEVATED"
+        : "CALM";
+
+  const data_quality_notes: string[] = [];
+  if (entries.some((e) => e.feeds.some((f) => f.exchange === "deribit"))) {
+    data_quality_notes.push(
+      "Deribit get_book_summary_by_instrument open_interest reflects an official 8-hour lag."
+    );
+  }
+
+  return {
+    ok: true as const,
+    available: true as const,
+    alert_level,
+    alerts,
+    scanned_symbols_count: entries.length,
+    alerts_count: alerts.length,
     served_at: servedAt,
     data_quality_notes
   };

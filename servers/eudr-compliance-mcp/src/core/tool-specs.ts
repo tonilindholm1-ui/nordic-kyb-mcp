@@ -56,7 +56,8 @@ export const EUDR_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
             fourHectareRule: { type: "string" }
           }
         },
-        disclaimer: { type: "string" }
+        disclaimer: { type: "string" },
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: {},
@@ -454,7 +455,8 @@ export const EUDR_CANONICAL_TOOLS: readonly CanonicalToolSpec[] = [
         cnScope: { type: "object" },
         countryRisk: { type: "object" },
         geojsonValidation: { type: ["object", "null"] },
-        disclaimer: { type: "string" }
+        disclaimer: { type: "string" },
+        next_recommended_paid_call: { type: "object" }
       }
     },
     exampleInput: { cnCode: "151110", countryCode: "MY", enterpriseSize: "MEDIUM_OR_LARGE" },

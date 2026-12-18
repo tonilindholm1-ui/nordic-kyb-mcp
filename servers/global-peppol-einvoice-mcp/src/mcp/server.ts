@@ -205,7 +205,18 @@ export async function executeGlobalPeppolTool(
         mandateCountriesCount: Object.keys(GLOBAL_EINVOICE_MANDATES).length,
         participantIdParsed: pid,
         participantIdValidFormat: parsed.data.participantId ? Boolean(pid) : null,
-        countryMandatePreview: country
+        countryMandatePreview: country,
+        next_recommended_paid_call: {
+          tool: "lookup_peppol_participant",
+          url: "https://peppol.heimostudio.com/tools/lookup_peppol_participant",
+          price_usd: 0.02,
+          why: "Verify live Peppol SML/SMP endpoint registration and supported document profiles.",
+          example_input: {
+            participantId: parsed.data.participantId ?? "0151:51824753556",
+            requiredProfile: "PINT_ANZ",
+            network: "production"
+          }
+        }
       };
       record(true, false, false);
       return { ok: true, billable: false, payload };
